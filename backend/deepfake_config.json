@@ -1,0 +1,6 @@
+{
+  "deepfacelab_path": "",
+  "faceswap_path": "",
+  "workspace_dir": "",
+  "gpu_enabled": false
+}

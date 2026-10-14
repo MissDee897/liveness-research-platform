@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Node / React
+node_modules/
+frontend/build/
+frontend/dist/
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# FaceForensics++ Dataset (LARGE FILES)
+data/datasets/faceforensics/
+data/datasets/**/*.mp4
+data/datasets/**/*.avi
+data/datasets/**/*.zip
+
+# Experiment outputs
+data/experiments/
+data/results/*.json
+data/results/*.csv
+
+# Processed simulation outputs
+data/processed/
+backend/data/
+
+# Models
+*.h5
+*.pth
+*.ckpt
