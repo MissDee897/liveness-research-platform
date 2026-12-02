@@ -1,4 +1,4 @@
-import unittest
+﻿import unittest
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -75,7 +75,7 @@ class RPPGSignalTests(unittest.TestCase):
             video_path.touch()
             with patch('src.liveness.rppg.cv2.VideoCapture', return_value=capture), \
                 patch.object(self.detector, '_detect_face', return_value=(10, 10, 80, 80)):
-            result = self.detector.detect(str(video_path), {'max_frames': sample_count})
+                result = self.detector.detect(str(video_path), {'max_frames': sample_count})
 
         self.assertTrue(result['success'])
         self.assertEqual(result['frames_processed'], sample_count)

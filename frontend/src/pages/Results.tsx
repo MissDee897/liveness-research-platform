@@ -120,9 +120,12 @@ const ResultsPage: React.FC = () => {
       </Card>
 
       <div className="stats-grid" style={{ marginBottom: 18 }}>
-        <article className="stat-card blue"><div className="stat-head"><span className="stat-label">Accuracy</span></div><div className="stat-value">{metrics?.accuracy?.accuracy != null ? `${(metrics.accuracy.accuracy * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Overall score</span><span className="trend-chip up">Verified</span></div></article>
-        <article className="stat-card red"><div className="stat-head"><span className="stat-label">FAR</span></div><div className="stat-value">{metrics?.far?.far != null ? `${(metrics.far.far * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">False accept</span><span className="trend-chip down">Review</span></div></article>
-        <article className="stat-card amber"><div className="stat-head"><span className="stat-label">FRR</span></div><div className="stat-value">{metrics?.frr?.frr != null ? `${(metrics.frr.frr * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">False reject</span><span className="trend-chip up">Stable</span></div></article>
+        <article className="stat-card blue"><div className="stat-head"><span className="stat-label">Accuracy</span></div><div className="stat-value">{metrics?.accuracy?.accuracy != null ? `${(metrics.accuracy.accuracy * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Resolved LIVE/FAKE score</span></div></article>
+        <article className="stat-card red"><div className="stat-head"><span className="stat-label">FAR</span></div><div className="stat-value">{metrics?.far?.far != null ? `${(metrics.far.far * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Resolved fake attempts</span></div></article>
+        <article className="stat-card amber"><div className="stat-head"><span className="stat-label">FRR</span></div><div className="stat-value">{metrics?.frr?.frr != null ? `${(metrics.frr.frr * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Resolved genuine attempts</span></div></article>
+        <article className="stat-card green"><div className="stat-head"><span className="stat-label">LIVE</span></div><div className="stat-value">{results.filter((row) => row.prediction === 'LIVE').length}</div><div className="stat-foot"><span className="muted">Resolved outcomes</span></div></article>
+        <article className="stat-card red"><div className="stat-head"><span className="stat-label">FAKE</span></div><div className="stat-value">{results.filter((row) => row.prediction === 'FAKE').length}</div><div className="stat-foot"><span className="muted">Resolved outcomes</span></div></article>
+        <article className="stat-card"><div className="stat-head"><span className="stat-label">INCONCLUSIVE</span></div><div className="stat-value">{results.filter((row) => row.prediction === 'INCONCLUSIVE').length}</div><div className="stat-foot"><span className="muted">Separate outcome</span></div></article>
       </div>
 
       <Card className="panel">
@@ -151,7 +154,7 @@ const ResultsPage: React.FC = () => {
                     <TableCell>{row.device_condition || 'N/A'}</TableCell>
                     <TableCell>{row.lighting_condition || 'N/A'}</TableCell>
                     <TableCell>{row.true_class || 'N/A'}</TableCell>
-                    <TableCell align="center"><Chip label={row.prediction || 'N/A'} size="small" sx={{ bgcolor: row.prediction === 'LIVE' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', color: row.prediction === 'LIVE' ? '#10b981' : '#ef4444', fontWeight: 700, borderRadius: 1 }} /></TableCell>
+                    <TableCell align="center"><Chip label={row.prediction || 'N/A'} size="small" sx={{ bgcolor: row.prediction === 'LIVE' ? 'rgba(16, 185, 129, 0.1)' : row.prediction === 'FAKE' ? 'rgba(239, 68, 68, 0.1)' : 'rgba(148, 163, 184, 0.14)', color: row.prediction === 'LIVE' ? '#10b981' : row.prediction === 'FAKE' ? '#ef4444' : '#94a3b8', fontWeight: 700, borderRadius: 1 }} /></TableCell>
                     <TableCell align="right" sx={{ fontFamily: 'monospace' }}>{row.confidence != null ? `${(row.confidence * 100).toFixed(1)}%` : 'N/A'}</TableCell>
                   </TableRow>
                 ))}

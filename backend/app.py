@@ -725,9 +725,14 @@ def get_statistics():
     """Return proposal-focused statistics for persisted results."""
     results = experiment_runner.get_results()
     if not results:
-        return jsonify({'success': True, 'data': {'sample_size': 0, 'message': 'Run an experiment to calculate statistics.'}})
+        return jsonify({'success': True, 'data': {
+            'sample_size': 0,
+            'outcome_summary': statistical_analyzer.outcome_summary([]),
+            'message': 'Run an experiment to calculate statistics.'
+        }})
     return jsonify({'success': True, 'data': {
         'sample_size': len(results),
+        'outcome_summary': statistical_analyzer.outcome_summary(results),
         'accuracy': statistical_analyzer.calculate_accuracy(results),
         'far': statistical_analyzer.calculate_far(results),
         'frr': statistical_analyzer.calculate_frr(results),
@@ -781,8 +786,28 @@ def get_dashboard():
         'source': dataset_info['source'],
         'citation': dataset_info['citation'],
     }
-    return jsonify({'success': True, 'data': {'dataset': dataset_status, 'experiments': {'total': experiment_runner.get_experiment_count(), 'completed': experiment_runner.get_completed_count()}, 'results': {'total': len(results), 'accuracy': statistical_analyzer.calculate_accuracy(results).get('accuracy') if results else None}}})
+    accuracy_metrics = statistical_analyzer.calculate_accuracy(results)
+    far_metrics = statistical_analyzer.calculate_far(results)
+    frr_metrics = statistical_analyzer.calculate_frr(results)
+    outcome_summary = statistical_analyzer.outcome_summary(results)
 
+    return jsonify({'success': True, 'data': {
+        'dataset': dataset_status,
+        'experiments': {
+            'total': experiment_runner.get_experiment_count(),
+            'completed': experiment_runner.get_completed_count()
+        },
+        'results': {
+            'total': len(results),
+            'accuracy': accuracy_metrics.get('accuracy') if results else None,
+            'far': far_metrics.get('far'),
+            'frr': frr_metrics.get('frr'),
+            'outcome_summary': outcome_summary,
+            'live_count': outcome_summary['live_count'],
+            'fake_count': outcome_summary['fake_count'],
+            'inconclusive_count': outcome_summary['inconclusive_count'],
+        }
+    }})
 @app.route('/api/report', methods=['GET'])
 def get_report():
     return jsonify({'success': True, 'data': {'title': 'Passive Liveness Detection Against AI-Generated Injection Attacks', 'proposal_context': 'South African low-resource mobile banking', 'statistics': get_statistics().json.get('data'), 'security': get_security_framework().json.get('data')}})

@@ -48,10 +48,13 @@ const DashboardPage: React.FC = () => {
       </header>
 
       <div className="stats-grid">
-        <article className="stat-card blue"><div className="stat-head"><span className="stat-label">Total tests</span></div><div className="stat-value">{results.total || 0}</div><div className="stat-foot"><span className="muted">Live evaluation runs</span><span className="trend-chip up">+{experiments.completed || 0}%</span></div></article>
-        <article className="stat-card green"><div className="stat-head"><span className="stat-label">Genuine videos</span></div><div className="stat-value">{dataset.original_count || 0}</div><div className="stat-foot"><span className="muted">Real samples</span><span className="trend-chip up">Stable</span></div></article>
-        <article className="stat-card red"><div className="stat-head"><span className="stat-label">AI-generated videos</span></div><div className="stat-value">{dataset.manipulated_count || 0}</div><div className="stat-foot"><span className="muted">Manipulated samples</span><span className="trend-chip down">Watchlist</span></div></article>
-        <article className="stat-card amber"><div className="stat-head"><span className="stat-label">Detection accuracy</span></div><div className="stat-value">{results.accuracy != null ? `${(results.accuracy * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Current benchmark</span><span className="trend-chip up">{demoLabel}</span></div></article>
+        <article className="stat-card blue"><div className="stat-head"><span className="stat-label">Total tests</span></div><div className="stat-value">{results.total != null ? results.total : 0}</div><div className="stat-foot"><span className="muted">Live evaluation runs</span><span className="trend-chip up">{experiments.completed || 0} completed</span></div></article>
+        <article className="stat-card green"><div className="stat-head"><span className="stat-label">LIVE</span></div><div className="stat-value">{results.live_count != null ? results.live_count : 0}</div><div className="stat-foot"><span className="muted">Resolved outcomes</span></div></article>
+        <article className="stat-card red"><div className="stat-head"><span className="stat-label">FAKE</span></div><div className="stat-value">{results.fake_count != null ? results.fake_count : 0}</div><div className="stat-foot"><span className="muted">Resolved outcomes</span></div></article>
+        <article className="stat-card amber"><div className="stat-head"><span className="stat-label">INCONCLUSIVE</span></div><div className="stat-value">{results.inconclusive_count != null ? results.inconclusive_count : 0}</div><div className="stat-foot"><span className="muted">Separate outcome</span></div></article>
+        <article className="stat-card blue"><div className="stat-head"><span className="stat-label">Detection accuracy</span></div><div className="stat-value">{results.accuracy != null ? `${(results.accuracy * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Resolved LIVE/FAKE</span></div></article>
+        <article className="stat-card red"><div className="stat-head"><span className="stat-label">FAR</span></div><div className="stat-value">{results.far != null ? `${(results.far * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Resolved fake attempts</span></div></article>
+        <article className="stat-card amber"><div className="stat-head"><span className="stat-label">FRR</span></div><div className="stat-value">{results.frr != null ? `${(results.frr * 100).toFixed(1)}%` : 'N/A'}</div><div className="stat-foot"><span className="muted">Resolved genuine attempts</span></div></article>
       </div>
 
       <div className="two-up-grid">
@@ -59,7 +62,7 @@ const DashboardPage: React.FC = () => {
           <div className="chart-header"><h3>Detection Performance</h3><Chip size="small" label={demoLabel} color={results.total ? 'success' : 'warning'} /></div>
           <Box sx={{ height: 250 }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={[{ name: 'Accuracy', value: results.accuracy ? results.accuracy * 100 : 0, fill: '#3b82f6' }]} margin={{ top: 20, right: 30, left: 0, bottom: 5 }}>
+              <BarChart data={results.accuracy != null ? [{ name: 'Accuracy', value: results.accuracy * 100, fill: '#3b82f6' }] : []} margin={{ top: 20, right: 30, left: 0, bottom: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
                 <XAxis dataKey="name" stroke="#9CA3AF" />
                 <YAxis stroke="#9CA3AF" domain={[0, 100]} />
@@ -74,19 +77,8 @@ const DashboardPage: React.FC = () => {
 
         <section className="panel chart-panel">
           <div className="chart-header"><h3>Performance by Device Tier</h3></div>
-          <Box sx={{ height: 250 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={[]} margin={{ top: 20, right: 30, left: 0, bottom: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
-                <XAxis dataKey="name" stroke="#9CA3AF" />
-                <YAxis stroke="#9CA3AF" domain={[0, 100]} />
-                <RechartsTooltip contentStyle={{ backgroundColor: '#111827', borderColor: 'rgba(255,255,255,0.1)' }} formatter={(value: number) => [`${value}%`]} />
-                <Legend />
-                <Bar dataKey="Accuracy" fill="#4a9eff" radius={[6, 6, 0, 0]} />
-                <Bar dataKey="FAR" fill="#ff6b6b" radius={[6, 6, 0, 0]} />
-                <Bar dataKey="FRR" fill="#ffd93d" radius={[6, 6, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+          <Box sx={{ height: 250, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Typography variant="body2" color="text.secondary">No device-breakdown data is available yet.</Typography>
           </Box>
         </section>
       </div>

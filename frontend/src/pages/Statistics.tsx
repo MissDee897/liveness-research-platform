@@ -7,6 +7,13 @@ import {
   CircularProgress,
   Grid,
   Typography,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Paper,
 } from '@mui/material';
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { analysisAPI, experimentsAPI } from '../services/api';
@@ -97,7 +104,7 @@ const StatisticsPage: React.FC = () => {
               <Card>
                 <CardContent>
                   <Typography variant="caption">Accuracy</Typography>
-                  <Typography variant="h5">{summary?.accuracy?.accuracy ? `${(summary.accuracy.accuracy * 100).toFixed(2)}%` : 'N/A'}</Typography>
+                  <Typography variant="h5">{summary?.accuracy?.accuracy != null ? `${(summary.accuracy.accuracy * 100).toFixed(2)}%` : 'N/A'}</Typography>
                 </CardContent>
               </Card>
             </Grid>
@@ -105,7 +112,7 @@ const StatisticsPage: React.FC = () => {
               <Card>
                 <CardContent>
                   <Typography variant="caption">FAR</Typography>
-                  <Typography variant="h5">{summary?.far?.far ? `${(summary.far.far * 100).toFixed(2)}%` : 'N/A'}</Typography>
+                  <Typography variant="h5">{summary?.far?.far != null ? `${(summary.far.far * 100).toFixed(2)}%` : 'N/A'}</Typography>
                 </CardContent>
               </Card>
             </Grid>
@@ -113,7 +120,7 @@ const StatisticsPage: React.FC = () => {
               <Card>
                 <CardContent>
                   <Typography variant="caption">FRR</Typography>
-                  <Typography variant="h5">{summary?.frr?.frr ? `${(summary.frr.frr * 100).toFixed(2)}%` : 'N/A'}</Typography>
+                  <Typography variant="h5">{summary?.frr?.frr != null ? `${(summary.frr.frr * 100).toFixed(2)}%` : 'N/A'}</Typography>
                 </CardContent>
               </Card>
             </Grid>
@@ -124,6 +131,70 @@ const StatisticsPage: React.FC = () => {
                   <Typography variant="h5">{summary?.anova?.significant !== undefined ? (summary.anova.significant ? 'Significant' : 'Not Sig.') : 'N/A'}</Typography>
                 </CardContent>
               </Card>
+            </Grid>
+          </Grid>
+
+          <Grid container spacing={3} sx={{ mb: 3 }}>
+            <Grid item xs={12} md={4}>
+              <Card><CardContent>
+                <Typography variant="caption">LIVE outcomes</Typography>
+                <Typography variant="h5">{results.filter((row) => row.prediction === 'LIVE').length}</Typography>
+              </CardContent></Card>
+            </Grid>
+            <Grid item xs={12} md={4}>
+              <Card><CardContent>
+                <Typography variant="caption">FAKE outcomes</Typography>
+                <Typography variant="h5">{results.filter((row) => row.prediction === 'FAKE').length}</Typography>
+              </CardContent></Card>
+            </Grid>
+            <Grid item xs={12} md={4}>
+              <Card><CardContent>
+                <Typography variant="caption">INCONCLUSIVE outcomes</Typography>
+                <Typography variant="h5">{results.filter((row) => row.prediction === 'INCONCLUSIVE').length}</Typography>
+              </CardContent></Card>
+            </Grid>
+          </Grid>
+
+          <Grid container spacing={3} sx={{ mb: 3 }}>
+            <Grid item xs={12} md={6}>
+              <Card><CardContent>
+                <Typography variant="h6" gutterBottom>ANOVA status</Typography>
+                {summary?.anova?.status === 'completed' ? (
+                  <>
+                    <Typography>{summary.anova.significant ? 'Significant' : 'Not significant'}</Typography>
+                    <Typography variant="body2" color="text.secondary">Excluded scores: {summary.anova.excluded_score_count ?? 0}</Typography>
+                  </>
+                ) : (
+                  <Typography color="text.secondary">{summary?.anova?.error || 'Insufficient data for ANOVA.'}</Typography>
+                )}
+              </CardContent></Card>
+            </Grid>
+            <Grid item xs={12} md={6}>
+              <Card><CardContent>
+                <Typography variant="h6" gutterBottom>Confusion matrix</Typography>
+                {summary?.confusion?.matrix ? (
+                  <TableContainer component={Paper}>
+                    <Table size="small">
+                      <TableHead>
+                        <TableRow>
+                          <TableCell>True \ Predicted</TableCell>
+                          {['LIVE', 'FAKE', 'INCONCLUSIVE'].map((column) => <TableCell align="center" key={column}>{column}</TableCell>)}
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {['REAL', 'FAKE'].map((rowLabel, rowIndex) => (
+                          <TableRow key={rowLabel}>
+                            <TableCell><strong>{rowLabel}</strong></TableCell>
+                            {(summary.confusion.matrix[rowIndex] || []).map((value: number, columnIndex: number) => (
+                              <TableCell align="center" key={columnIndex}>{value}</TableCell>
+                            ))}
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
+                ) : <Typography color="text.secondary">No confusion matrix data available.</Typography>}
+              </CardContent></Card>
             </Grid>
           </Grid>
 
@@ -159,6 +230,36 @@ const StatisticsPage: React.FC = () => {
                       <Bar dataKey="value" fill="#1976d2" />
                     </BarChart>
                   </ResponsiveContainer>
+                </CardContent>
+              </Card>
+            </Grid>
+          </Grid>
+
+          <Grid container spacing={3} sx={{ mt: 3 }}>
+            <Grid item xs={12}>
+              <Card>
+                <CardContent>
+                  <Typography variant="h6" gutterBottom>Confusion Matrix</Typography>
+                  <TableContainer component={Paper}>
+                    <Table>
+                      <TableHead>
+                        <TableRow>
+                          <TableCell>True / Predicted</TableCell>
+                          <TableCell>REAL</TableCell>
+                          <TableCell>FAKE</TableCell>
+                        </TableRow>
+                      </TableHead>
+                      <TableBody>
+                        {summary?.confusion?.map((row: any, index: number) => (
+                          <TableRow key={index}>
+                            <TableCell>{row.true_class}</TableCell>
+                            <TableCell>{row.predicted_class === 'REAL' ? '✔️' : '❌'}</TableCell>
+                            <TableCell>{row.predicted_class === 'FAKE' ? '✔️' : '❌'}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </TableContainer>
                 </CardContent>
               </Card>
             </Grid>

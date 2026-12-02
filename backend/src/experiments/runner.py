@@ -421,13 +421,34 @@ class ExperimentRunner:
         liveness_result = self.liveness_detector.detect(
             final_path, liveness_config
         )
-        
-        # Determine prediction
         score = liveness_result.get('liveness_score', 0)
-        threshold = config.get('threshold', 0.5)
-        prediction = 'LIVE' if score >= threshold else 'FAKE'
-        
-        # Build result entry
+
+        # Determine prediction from the detector itself.
+        # The liveness score is continuous diagnostic information, not an
+        # independent LIVE/FAKE classifier.  Do not convert it to a class.
+        detector_success = liveness_result.get('success') is True
+        raw_decision = liveness_result.get('predicted_class')
+        raw_detector_decision = (
+            raw_decision if isinstance(raw_decision, str) else None
+        )
+        accepted_detector_decision = (
+            str(raw_decision).strip().upper()
+            if isinstance(raw_decision, str)
+            else None
+        )
+
+        if not detector_success:
+            prediction = 'INCONCLUSIVE'
+            detector_decision = None
+        elif accepted_detector_decision in ('LIVE', 'FAKE', 'INCONCLUSIVE'):
+            prediction = accepted_detector_decision
+            detector_decision = accepted_detector_decision
+        else:
+            prediction = 'INCONCLUSIVE'
+            detector_decision = None
+
+        # Build result entry.  Preserve the complete detector response and
+        # expose the main metrics at top level for database/API/CSV use.
         result = {
             'experiment_id': config.get('experiment_id'),
             'video_id': video_id,
@@ -437,8 +458,19 @@ class ExperimentRunner:
             'attack_type': config.get('attack_type'),
             'injection_source': config.get('injection_source'),
             'prediction': prediction,
+            'raw_detector_decision': raw_detector_decision,
+            'detector_decision': detector_decision,
+            'detector_success': bool(detector_success),
             'liveness_score': score,
             'confidence': liveness_result.get('signal_quality', 0),
+            'signal_quality': liveness_result.get('signal_quality'),
+            'snr': liveness_result.get('snr'),
+            'heart_rate_bpm': liveness_result.get('heart_rate_bpm', liveness_result.get('heart_rate_estimate')),
+            'physiological_consistency': liveness_result.get('physiological_consistency'),
+            'peak_frequency': liveness_result.get('peak_frequency'),
+            'frames_processed': liveness_result.get('frames_processed'),
+            'frames_detected': liveness_result.get('frames_detected'),
+            'face_detected': liveness_result.get('face_detected'),
             'processing_time': liveness_result.get('processing_time', 0),
             'timestamp': datetime.now().isoformat(),
             'algorithm_version': liveness_result.get('algorithm_version'),
