@@ -5,11 +5,17 @@ Academic Research Prototype - Not for Production Use
 
 from flask import Flask, request, jsonify, send_file, send_from_directory
 from flask_cors import CORS
+import csv
+import io
+import importlib.metadata
 import os
 import json
+import platform
+import sqlite3
+import subprocess
 import uuid
 from urllib.parse import quote
-from datetime import datetime
+from datetime import datetime, timezone
 from time import perf_counter
 from pathlib import Path
 import logging
@@ -17,22 +23,36 @@ import cv2
 from werkzeug.utils import secure_filename
 
 # Import modules
-from src.dataset.manager import DatasetManager
+from src.dataset.manager import DatasetManager, IndexOverwriteError
 from src.video_processing.processor import VideoProcessor
 from src.device_simulation.simulator import DeviceSimulator
 from src.lighting_simulation.simulator import LightingSimulator
 from src.liveness.rppg import RPPGLivenessDetector
+from src.liveness.live_camera_test import LiveCameraTestService
+from src.liveness.live_camera_api import create_live_camera_test_blueprint
 from src.experiments.runner import ExperimentRunner
-from src.analysis.statistics import StatisticalAnalyzer
+from src.analysis.statistics import RESEARCH_NOTE, StatisticalAnalyzer
+from src.framework.decision import (
+    DEFAULT_ASSUMPTIONS,
+    RULE_TABLE,
+    EvidenceNotApprovedError,
+    analyze_approved_evidence,
+)
+from src.objectives import (
+    make_objective_card,
+)
 from src.obs_injector import OBSInjector
 from src.deepfake_generator import DeepFakeGenerator
 from src.utils.logger import ResearchLogger
 
 # Initialize Flask app
 app = Flask(__name__)
-CORS(app)
+CORS_ORIGIN = os.getenv('FRONTEND_ORIGIN', 'http://localhost:3000').strip()
+if not CORS_ORIGIN:
+    raise ValueError('FRONTEND_ORIGIN must be a non-empty origin')
+CORS(app, origins=[CORS_ORIGIN])
 
-HOST = os.getenv('HOST', '0.0.0.0')
+HOST = os.getenv('HOST', '127.0.0.1')
 PORT = int(os.getenv('PORT', '5001'))
 DEBUG = os.getenv('FLASK_DEBUG', '0').lower() in ('1', 'true', 'yes')
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -40,6 +60,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = Path(BASE_DIR).parent
 DEFAULT_DATA_PATH = BACKEND_DIR.parent / 'data'
 DATA_PATH = Path(os.getenv('DATA_PATH', str(DEFAULT_DATA_PATH)))
+EXPERIMENT_DB_PATH = Path(
+    os.getenv('EXPERIMENT_DB_PATH', str(PROJECT_ROOT / 'data' / 'experiments.db'))
+).expanduser().resolve()
+LIVE_CAMERA_TEST_DB_PATH = Path(
+    os.getenv('LIVE_CAMERA_TEST_DB_PATH', str(DATA_PATH / 'live_camera_tests.db'))
+).expanduser().resolve()
+if os.path.normcase(str(EXPERIMENT_DB_PATH)) == os.path.normcase(str(LIVE_CAMERA_TEST_DB_PATH)):
+    raise ValueError('Live-camera tests and experiments must use separate database files.')
 PROCESSED_DIR = Path(os.path.abspath(os.path.join(BASE_DIR, '..', 'data', 'processed')))
 PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 print(f'[INIT] PROCESSED_DIR = {PROCESSED_DIR}', flush=True)
@@ -57,12 +85,20 @@ video_processor = VideoProcessor()
 device_simulator = DeviceSimulator()
 lighting_simulator = LightingSimulator()
 liveness_detector = RPPGLivenessDetector()
+live_camera_test_service = LiveCameraTestService(
+    liveness_detector,
+    db_path=str(LIVE_CAMERA_TEST_DB_PATH),
+    experiment_db_path=str(EXPERIMENT_DB_PATH),
+    dataset_video_lookup=dataset_manager.get_video_metadata,
+)
+app.register_blueprint(create_live_camera_test_blueprint(live_camera_test_service))
 experiment_runner = ExperimentRunner(
     dataset_manager, 
     video_processor,
     device_simulator,
     lighting_simulator,
-    liveness_detector
+    liveness_detector,
+    db_path=str(EXPERIMENT_DB_PATH),
 )
 statistical_analyzer = StatisticalAnalyzer()
 obs_injector = OBSInjector()
@@ -100,7 +136,7 @@ def api_index():
     return jsonify({
         'name': 'Liveness Detection Research Platform API',
         'status': 'online',
-        'endpoints': ['/api/dataset/videos', '/api/run-experiment', '/api/results', '/api/statistics', '/api/report'],
+        'endpoints': ['/api/dataset/videos', '/api/dataset/verify-files', '/api/experiments/preview-selection', '/api/run-experiment', '/api/results', '/api/statistics', '/api/report'],
     })
 
 @app.route('/api/health', methods=['GET'])
@@ -159,11 +195,14 @@ def serve_processed_video(filename):
     if candidate is None or processed_root not in candidate.parents:
         return jsonify({'success': False, 'error': 'Processed video not found'}), 404
     logger.info('Full path: %s', candidate)
+    download_requested = request.args.get('download') == '1'
     return send_from_directory(
         str(candidate.parent),
         candidate.name,
         mimetype='video/mp4',
         conditional=True,
+        as_attachment=download_requested,
+        download_name=candidate.name if download_requested else None,
     )
 
 def processed_media_url(processed_path: str) -> str:
@@ -183,15 +222,30 @@ def original_media_url(original_path: str) -> str:
 def scan_dataset():
     """Scan and index the dataset"""
     try:
-        data = request.json
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({'success': False, 'error': 'Request body must be a JSON object'}), 400
         original_path = data.get('original_path')
         manipulated_path = data.get('manipulated_path')
-        result = dataset_manager.scan_dataset(original_path, manipulated_path)
+        force = data.get('force', False)
+        if not isinstance(force, bool):
+            return jsonify({'success': False, 'error': 'force must be a boolean'}), 400
+        result = dataset_manager.scan_dataset(original_path, manipulated_path, force=force)
         return jsonify({
             'success': True,
             'data': result,
             'message': 'Dataset scanned successfully'
         })
+    except IndexOverwriteError as e:
+        logger.warning('Dataset scan refused: %s', e)
+        return jsonify({
+            'success': False,
+            'error': str(e),
+            'data': e.as_dict(),
+            'message': 'Dataset index was not changed'
+        }), 409
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
         logger.error(f"Dataset scan failed: {str(e)}")
         return jsonify({
@@ -204,12 +258,32 @@ def scan_dataset():
 def rescan_dataset():
     """Re-scan the dataset using the current configured paths."""
     try:
-        result = dataset_manager.rescan()
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({'success': False, 'error': 'Request body must be a JSON object'}), 400
+        force = data.get('force', False)
+        dry_run = data.get('dry_run', False)
+        if not isinstance(force, bool) or not isinstance(dry_run, bool):
+            return jsonify({
+                'success': False,
+                'error': 'force and dry_run must be booleans'
+            }), 400
+        result = dataset_manager.rescan(dry_run=dry_run, force=force)
         return jsonify({
             'success': True,
             'data': result,
-            'message': 'Dataset re-scanned successfully'
+            'message': 'Dataset re-scan completed'
         })
+    except IndexOverwriteError as e:
+        logger.warning('Dataset re-scan refused: %s', e)
+        return jsonify({
+            'success': False,
+            'error': str(e),
+            'data': e.as_dict(),
+            'message': 'Dataset index was not changed'
+        }), 409
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
         logger.error(f"Dataset rescan failed: {str(e)}")
         return jsonify({
@@ -217,6 +291,18 @@ def rescan_dataset():
             'error': str(e),
             'message': 'Failed to re-scan dataset'
         }), 500
+
+@app.route('/api/dataset/verify-files', methods=['GET'])
+def verify_dataset_files():
+    """Report which indexed video files are present without opening them."""
+    try:
+        return jsonify({
+            'success': True,
+            'data': dataset_manager.verify_files(),
+        })
+    except Exception as e:
+        logger.error('Dataset file verification failed: %s', e)
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/dataset/info', methods=['GET'])
 def get_dataset_info():
@@ -248,15 +334,35 @@ def get_dataset_status():
 
 @app.route('/api/dataset/videos', methods=['GET'])
 def get_videos():
-    """Get videos with filtering"""
+    """Search and paginate indexed videos on the server."""
     try:
         class_filter = request.args.get('class')
         page = int(request.args.get('page', 1))
-        per_page = int(request.args.get('per_page', 50))
+        per_page = int(request.args.get('per_page', 20))
+        search = request.args.get('search', '').strip().casefold()
+        if page < 1:
+            return jsonify({'success': False, 'error': 'page must be at least 1'}), 400
+        if per_page < 1 or per_page > 100:
+            return jsonify({
+                'success': False,
+                'error': 'per_page must be between 1 and 100',
+            }), 400
+        if len(search) > 200:
+            return jsonify({
+                'success': False,
+                'error': 'search must be at most 200 characters',
+            }), 400
         
         videos = dataset_manager.get_videos(class_filter=class_filter)
-        
-        # Pagination
+        if search:
+            def searchable_text(video):
+                return ' '.join(
+                    str(video.get(field) or '')
+                    for field in ('video_id', 'filename', 'manipulation_type', 'path')
+                ).casefold()
+
+            videos = [video for video in videos if search in searchable_text(video)]
+
         start = (page - 1) * per_page
         end = start + per_page
         
@@ -270,6 +376,8 @@ def get_videos():
                 'total_pages': (len(videos) + per_page - 1) // per_page
             }
         })
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
         return jsonify({
             'success': False,
@@ -346,29 +454,29 @@ def get_device_profiles():
 def process_video_device():
     """Apply device simulation to a video"""
     try:
-        data = request.json
+        data = request.get_json(silent=True) or {}
         video_path = data.get('video_path')
         profile = data.get('profile', 'mid')
         custom_params = data.get('custom_params', {})
-        
         if not video_path:
-            return jsonify({
-                'success': False,
-                'error': 'video_path required'
-            }), 400
-            
-        result = device_simulator.simulate(video_path, profile, custom_params)
+            return jsonify({'success': False, 'error': 'video_path required'}), 400
+
+        result = device_simulator.simulate(
+            video_path,
+            profile,
+            custom_params,
+            seed=data.get('seed', 0),
+            video_id=data.get('video_id'),
+        )
         result['processed_url'] = processed_media_url(result['processed_path'])
-        return jsonify({
-            'success': True,
-            'data': result
-        })
+        return jsonify({'success': True, 'data': result})
+    except FileNotFoundError as e:
+        return jsonify({'success': False, 'error': str(e)}), 404
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
         logger.error(f"Device simulation failed: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 # ============================================
 # LIGHTING SIMULATION
@@ -394,26 +502,18 @@ def get_lighting_profiles():
 @app.route('/api/lighting/process', methods=['POST'])
 @app.route('/api/simulate/lighting', methods=['POST'])
 def process_video_lighting():
-    """Transform every frame and save a verified MP4 in data/processed."""
+    """Apply the shared lighting simulator to a video."""
     try:
         data = request.get_json(silent=True) or {}
         video_id = data.get('video_id')
         video_path = data.get('video_path')
-        condition = data.get('lighting_condition', data.get('condition'))
-        condition_parameters = {
-            'dim': (0.5, 0),
-            'moderate': (0.7, 10),
-            'bright': (1.5, 30),
-            'poor': (0.5, 0),
-            'normal': (0.7, 10),
-            'optimal': (1.5, 30),
-        }
-        if condition is None:
-            condition = data.get('profile', 'moderate')
-        condition = str(condition).lower()
-        if condition not in condition_parameters:
-            return jsonify({'success': False, 'error': 'lighting_condition must be dim, moderate, or bright'}), 400
-        canonical_condition = {'poor': 'dim', 'normal': 'moderate', 'optimal': 'bright'}.get(condition, condition)
+        profile = data.get(
+            'lighting_condition',
+            data.get('condition', data.get('profile', 'normal')),
+        )
+        if not isinstance(profile, str):
+            return jsonify({'success': False, 'error': 'lighting profile must be a string'}), 400
+        profile = profile.strip().lower()
 
         if video_id and not video_path:
             video = dataset_manager.get_video_metadata(str(video_id))
@@ -428,68 +528,29 @@ def process_video_lighting():
         if not source.is_file():
             return jsonify({'success': False, 'error': 'Original video file not found'}), 404
 
-        alpha, beta = condition_parameters[condition]
-        PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-        started_at = perf_counter()
-        capture = cv2.VideoCapture(str(source))
-        if not capture.isOpened():
-            capture.release()
-            return jsonify({'success': False, 'error': 'Could not open original video'}), 400
-
-        fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
-        width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        filename = f'lighting_{canonical_condition}_{timestamp}.mp4'
-        output_path = (PROCESSED_DIR / filename).resolve()
-        writer = cv2.VideoWriter(
-            str(output_path),
-            cv2.CAP_MSMF,
-            cv2.VideoWriter_fourcc(*'avc1'),
-            fps,
-            (width, height),
+        result = lighting_simulator.simulate(
+            str(source),
+            profile,
+            data.get('custom_params'),
+            seed=data.get('seed', 0),
+            video_id=str(video_id) if video_id else source.stem,
         )
-        writer_opened = writer.isOpened()
-        frames_processed = 0
-        try:
-            if writer_opened:
-                while True:
-                    success, frame = capture.read()
-                    if not success:
-                        break
-                    writer.write(cv2.convertScaleAbs(frame, alpha=alpha, beta=beta))
-                    frames_processed += 1
-        finally:
-            capture.release()
-            writer.release()
-
-        logger.info('Processed lighting video saved to: %s', output_path)
-        print(f'Processed lighting video saved to: {output_path}', flush=True)
-        if not output_path.is_file() or output_path.stat().st_size <= 0:
-            return jsonify({'success': False, 'error': 'File was not written to disk'}), 500
-        if frames_processed == 0:
-            output_path.unlink(missing_ok=True)
-            return jsonify({'success': False, 'error': 'No video frames were processed'}), 400
-
-        processing_time = round(perf_counter() - started_at, 3)
-        processed_video_url = f'/api/video/processed/{filename}'
-        result = {
-            'processed_video_url': processed_video_url,
+        result.update({
+            'processed_video_url': processed_media_url(result['processed_path']),
             'original_video_url': original_media_url(str(source)),
-            'condition': canonical_condition,
-            'brightness': alpha,
-            'beta': beta,
-            'processing_time': processing_time,
-            'frames_processed': frames_processed,
-            'processed_path': str(output_path),
-        }
+            'condition': result['profile'],
+            'brightness': result['parameters']['brightness'],
+            'beta': (result['parameters']['brightness'] - 1.0) * 100.0,
+        })
+        logger.info('Processed lighting video saved to: %s', result['processed_path'])
         return jsonify({'success': True, **result, 'data': result})
+    except FileNotFoundError as e:
+        return jsonify({'success': False, 'error': str(e)}), 404
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
         logger.error(f"Lighting simulation failed: {str(e)}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        }), 500
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 # ============================================
 # LIVENESS DETECTION
@@ -544,6 +605,7 @@ def get_liveness_status():
             'error': str(e)
         }), 500
 
+
 # ============================================
 # EXPERIMENTS
 # ============================================
@@ -563,13 +625,35 @@ def get_experiment_configurations():
             'error': str(e)
         }), 500
 
+@app.route('/api/experiments/preview-selection', methods=['POST'])
+def preview_experiment_selection():
+    """Preview a seeded experiment sample without creating a run or writing data."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Request body must be a JSON object'}), 400
+    try:
+        config = data.get('config', data)
+        if not isinstance(config, dict):
+            return jsonify({'success': False, 'error': 'config must be a JSON object'}), 400
+        selection = experiment_runner.preview_selection(config)
+        return jsonify({'success': True, 'data': selection})
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+    except Exception as e:
+        logger.error('Experiment selection preview failed: %s', e)
+        return jsonify({'success': False, 'error': str(e)}), 500
+
 @app.route('/api/run-experiment', methods=['POST'])
 @app.route('/api/experiments/run', methods=['POST'])
 def run_experiment():
     """Run an experiment"""
     try:
-        data = request.json
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({'success': False, 'error': 'Request body must be a JSON object'}), 400
         config = data.get('config', {})
+        if not isinstance(config, dict):
+            return jsonify({'success': False, 'error': 'config must be a JSON object'}), 400
         
         # Generate experiment ID
         experiment_id = f"EXP-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
@@ -582,6 +666,8 @@ def run_experiment():
             'data': result,
             'experiment_id': experiment_id
         })
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
         logger.error(f"Experiment failed: {str(e)}")
         return jsonify({
@@ -695,10 +781,26 @@ def get_experiment_results():
             created_after=created_after,
             created_before=created_before,
         )
+        experiment_ids = {
+            row.get('experiment_id')
+            for row in results
+            if row.get('experiment_id')
+        }
+        if experiment_id:
+            experiment_ids.add(experiment_id)
+        research_statuses = {
+            run_id: experiment_runner.get_experiment_validity(run_id)
+            for run_id in sorted(experiment_ids)
+        }
         
         return jsonify({
             'success': True,
-            'data': results
+            'data': results,
+            'research_status': (
+                research_statuses.get(experiment_id)
+                if experiment_id
+                else research_statuses
+            ),
         })
     except Exception as e:
         return jsonify({
@@ -712,34 +814,604 @@ def get_experiments():
     experiments = list(experiment_runner.experiments.values())
     return jsonify({'success': True, 'data': [experiment_runner.get_status(item['id']) for item in experiments]})
 
+@app.route('/api/experiment-batches/preview', methods=['POST'])
+def preview_experiment_batch():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Request body must be a JSON object'}), 400
+    design = data.get('design', data)
+    try:
+        preview = experiment_runner.preview_experiment_batch(design)
+        return jsonify({'success': True, 'data': preview})
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 400
+    except Exception as error:
+        logger.exception('Experiment batch preview failed')
+        return jsonify({'success': False, 'error': str(error)}), 500
+
+@app.route('/api/experiment-batches', methods=['GET'])
+def get_experiment_batches():
+    return jsonify({
+        'success': True,
+        'data': experiment_runner.get_experiment_batches(),
+    })
+
+@app.route('/api/experiment-batches', methods=['POST'])
+def create_experiment_batch():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Request body must be a JSON object'}), 400
+    design = data.get('design', data)
+    try:
+        batch = experiment_runner.create_experiment_batch(design)
+        return jsonify({'success': True, 'data': batch}), 202
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 400
+    except Exception as error:
+        logger.exception('Experiment batch creation failed')
+        return jsonify({'success': False, 'error': str(error)}), 500
+
+@app.route('/api/experiment-batches/<batch_id>', methods=['GET'])
+def get_experiment_batch(batch_id):
+    batch = experiment_runner.get_experiment_batch_status(batch_id)
+    if batch is None:
+        return jsonify({'success': False, 'error': f'Experiment batch {batch_id} not found.'}), 404
+    return jsonify({'success': True, 'data': batch})
+
+@app.route('/api/experiment-batches/<batch_id>/cancel', methods=['POST'])
+def cancel_experiment_batch(batch_id):
+    try:
+        batch = experiment_runner.cancel_experiment_batch(batch_id)
+        return jsonify({'success': True, 'data': batch})
+    except KeyError as error:
+        return jsonify({'success': False, 'error': str(error)}), 404
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 409
+
+@app.route('/api/experiment-batches/<batch_id>/analysis', methods=['GET'])
+def analyze_experiment_batch(batch_id):
+    validated = experiment_runner.get_valid_experiment_batch(batch_id)
+    if not validated['valid']:
+        return jsonify({
+            'success': False,
+            'error': validated['reason'],
+            'data': {
+                'batch_id': batch_id,
+                'missing_children': validated['missing_children'],
+                'unapproved_children': validated['unapproved_children'],
+                'invalid_children': validated['invalid_children'],
+            },
+        }), 409
+    try:
+        analysis = statistical_analyzer.analyze_factorial_batch(
+            batch_id,
+            validated['children'],
+            validated['design'],
+        )
+        return jsonify({'success': True, 'data': analysis})
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 400
+
+
+@app.route('/api/framework/evidence', methods=['GET'])
+def get_framework_evidence():
+    """List only single experiments and batches that pass existing approval gates."""
+    approved_experiments = []
+    for experiment in experiment_runner.experiments.values():
+        status = experiment_runner.get_status(experiment['id'])
+        if status and status['valid_for_analysis'] and status['review_status'] == 'approved':
+            approved_experiments.append({
+                'id': status['id'],
+                'config': status['config'],
+                'completed_at': status.get('end_time'),
+            })
+
+    approved_batches = []
+    for batch in experiment_runner.get_experiment_batches():
+        validity = experiment_runner.get_valid_experiment_batch(batch['batch_id'])
+        if validity['valid']:
+            approved_batches.append({
+                'id': batch['batch_id'],
+                'status': batch['status'],
+                'child_count': len(validity['children']),
+            })
+
+    return jsonify({
+        'success': True,
+        'data': {
+            'experiments': approved_experiments,
+            'batches': approved_batches,
+            'has_evidence': bool(approved_experiments or approved_batches),
+            'rule_table': RULE_TABLE,
+            'default_assumptions': DEFAULT_ASSUMPTIONS,
+        },
+    })
+
+
+@app.route('/api/framework/what-if', methods=['POST'])
+def analyze_framework_what_if():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Request body must be a JSON object.'}), 400
+    if 'results' in data or 'children' in data:
+        return jsonify({
+            'success': False,
+            'error': 'Submit an experiment_id or batch_id; approved results are loaded by the server.',
+        }), 400
+
+    try:
+        analysis = analyze_approved_evidence(
+            experiment_runner,
+            experiment_id=data.get('experiment_id'),
+            batch_id=data.get('batch_id'),
+            assumptions=data.get('assumptions'),
+        )
+        return jsonify({'success': True, 'data': analysis})
+    except EvidenceNotApprovedError as error:
+        return jsonify({'success': False, 'error': str(error)}), 409
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 400
+
+
+def _read_live_camera_evidence():
+    """Read injection records without creating or migrating the live-camera DB."""
+    database_path = LIVE_CAMERA_TEST_DB_PATH
+    if not database_path.is_file():
+        return {'records': [], 'warning': None}
+
+    connection = sqlite3.connect(
+        f'{database_path.as_uri()}?mode=ro',
+        uri=True,
+    )
+    connection.row_factory = sqlite3.Row
+    try:
+        table_exists = connection.execute(
+            """
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'live_camera_tests'
+            """
+        ).fetchone()
+        if table_exists is None:
+            return {
+                'records': [],
+                'warning': (
+                    'The live-camera database has no live_camera_tests table; '
+                    'no live-camera evidence was counted.'
+                ),
+            }
+
+        columns = {
+            row['name']
+            for row in connection.execute(
+                'PRAGMA table_info(live_camera_tests)'
+            )
+        }
+        required_columns = {
+            'test_id',
+            'dataset_video_id',
+            'dataset_video_class',
+            'capture_mode',
+            'status',
+            'injection_detector_outcome',
+            'attack_outcome',
+            'source_verification_json',
+            'error_code',
+            'started_at',
+        }
+        missing_columns = sorted(required_columns - columns)
+        if missing_columns:
+            legacy_count = connection.execute(
+                'SELECT COUNT(*) FROM live_camera_tests'
+            ).fetchone()[0]
+            warning = (
+                f'{legacy_count} legacy live-camera record(s) were excluded '
+                'from Objective 1 evidence because injection metadata could '
+                'not be verified. Missing columns: '
+                f'{", ".join(missing_columns)}.'
+            )
+            return {'records': [], 'warning': warning}
+
+        rows = connection.execute(
+            """
+            SELECT test_id, dataset_video_id, dataset_video_class, capture_mode,
+                   status, injection_detector_outcome, attack_outcome,
+                   source_verification_json, error_code
+            FROM live_camera_tests
+            WHERE capture_mode = 'virtual_camera_injection'
+            ORDER BY started_at, test_id
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+
+    records = []
+    for row in rows:
+        record = dict(row)
+        source_json = record.pop('source_verification_json')
+        record['source_verification'] = json.loads(source_json) if source_json else None
+        records.append(record)
+    return {'records': records, 'warning': None}
+
+
+def _source_name(identifier, label):
+    return {'id': identifier, 'label': label}
+
+
+@app.route('/api/objectives/evidence', methods=['GET'])
+def get_objectives_evidence():
+    """Return only approved, valid evidence, grouped without pooling unrelated runs."""
+    approved_experiments = []
+    for experiment in experiment_runner.experiments.values():
+        experiment_id = experiment['id']
+        validated = experiment_runner.get_valid_results(experiment_id)
+        if not validated['valid']:
+            continue
+        status = experiment_runner.get_status(experiment_id)
+        if not status or status.get('review_status') != 'approved':
+            continue
+        approved_experiments.append({
+            'id': experiment_id,
+            'config': status.get('config') or experiment.get('config') or {},
+            'results': validated['results'],
+        })
+
+    approved_batches = []
+    for batch in experiment_runner.get_experiment_batches():
+        batch_id = batch['batch_id']
+        validated = experiment_runner.get_valid_experiment_batch(batch_id)
+        if not validated['valid']:
+            continue
+        analysis = statistical_analyzer.analyze_factorial_batch(
+            batch_id,
+            validated['children'],
+            validated['design'],
+        )
+        scenario = analyze_approved_evidence(
+            experiment_runner,
+            batch_id=batch_id,
+        )
+        approved_batches.append({
+            'id': batch_id,
+            'children': validated['children'],
+            'analysis': analysis,
+            'scenario': scenario,
+        })
+
+    file_sources = []
+    comparison_sources = []
+    scenario_sources = []
+    objective_two_sources = []
+    for experiment in approved_experiments:
+        experiment_id = experiment['id']
+        results = experiment['results']
+        config = experiment['config']
+        comparison = statistical_analyzer.compare_physiological_metrics(results)
+        file_sources.append({
+            'id': experiment_id,
+            'source_type': 'experiment',
+            'label': 'simulated injection',
+            'device_profile': config.get('device'),
+            'lighting_profile': config.get('lighting'),
+            'attack_metrics': statistical_analyzer.calculate_attack_rates(results),
+            'policy_rates': statistical_analyzer.calculate_policy_rates(results),
+        })
+        comparison_sources.append({
+            'id': experiment_id,
+            'label': 'approved experiment',
+            'comparisons': comparison['comparisons'],
+            'effect_size': comparison['effect_size'],
+            'research_note': comparison['research_note'],
+        })
+        scenario_sources.append({
+            'id': experiment_id,
+            'label': 'approved experiment',
+            'analysis': analyze_approved_evidence(
+                experiment_runner,
+                experiment_id=experiment_id,
+            ),
+        })
+
+    for batch in approved_batches:
+        batch_id = batch['id']
+        objective_two_sources.append({
+            'id': batch_id,
+            'heatmap_ready': batch['analysis']['heatmap_ready'],
+            'factorial_tests': batch['analysis']['factorial_tests'],
+            'conditions': batch['analysis']['conditions'],
+        })
+        file_sources.extend({
+            'id': child['experiment_id'],
+            'batch_id': batch_id,
+            'condition_id': (
+                f"{child['device_profile']}|{child['lighting_condition']}|"
+                f"{child['detector_configuration']}"
+            ),
+            'source_type': 'batch_condition',
+            'label': 'simulated injection',
+            'device_profile': child['device_profile'],
+            'lighting_profile': child['lighting_condition'],
+            'attack_metrics': statistical_analyzer.calculate_attack_rates(
+                child['results']
+            ),
+            'policy_rates': statistical_analyzer.calculate_policy_rates(
+                child['results']
+            ),
+        } for child in batch['children'])
+        comparison_sources.extend({
+            'id': child['experiment_id'],
+            'batch_id': batch_id,
+            'condition_id': (
+                f"{child['device_profile']}|{child['lighting_condition']}|"
+                f"{child['detector_configuration']}"
+            ),
+            'label': 'approved batch condition',
+            'comparisons': statistical_analyzer.compare_physiological_metrics(
+                child['results']
+            )['comparisons'],
+        } for child in batch['children'])
+        scenario_sources.append({
+            'id': batch_id,
+            'label': 'approved batch',
+            'analysis': batch['scenario'],
+        })
+
+    live_evidence = _read_live_camera_evidence()
+    live_records = live_evidence['records']
+    live_camera_summary = None
+    if live_records:
+        outcomes = (
+            'BYPASS',
+            'INCONCLUSIVE',
+            'ERROR',
+            'ACCEPTED',
+            'UNKNOWN',
+        )
+        outcome_counts = {outcome: 0 for outcome in outcomes}
+        name_match_count = 0
+        for record in live_records:
+            attack_outcome = record.get('attack_outcome')
+            outcome_counts[
+                attack_outcome if attack_outcome in outcome_counts else 'UNKNOWN'
+            ] += 1
+            verification = record.get('source_verification') or {}
+            name_match_count += int(
+                verification.get('matches_known_virtual_camera') is True
+            )
+        live_camera_summary = {
+            'record_count': len(live_records),
+            'outcome_counts': outcome_counts,
+            'name_match_count': name_match_count,
+            'source_check_label': (
+                'supervised proof of concept, name-based source check only; '
+                'not proof of provenance'
+            ),
+        }
+
+    objective_one_sources = [
+        _source_name(item['id'], item['label'])
+        for item in file_sources
+    ]
+    if live_camera_summary:
+        objective_one_sources.append(
+            _source_name('live_camera_tests', 'supervised virtual-camera records')
+        )
+    objective_one_metrics = {
+        'file_based_results': file_sources or None,
+        'live_camera_records': live_camera_summary,
+    }
+
+    objective_three_sources = [
+        _source_name(item['id'], item['label'])
+        for item in comparison_sources
+    ]
+    comparison_complete = any(
+        comparison.get('u_statistic') is not None
+        for source in comparison_sources
+        for comparison in source['comparisons'].values()
+    )
+    objective_two_complete = any(
+        test.get('available')
+        for batch in objective_two_sources
+        for test in batch['factorial_tests'].values()
+    )
+    objective_four_sources = [
+        _source_name(item['id'], item['label'])
+        for item in scenario_sources
+    ]
+    scenario_complete = any(
+        source['analysis'].get('conditions')
+        for source in scenario_sources
+    )
+
+    objectives = [
+        make_objective_card(
+            1,
+            objective_one_sources,
+            objective_one_metrics,
+            complete=bool(file_sources and live_camera_summary),
+        ),
+        make_objective_card(
+            2,
+            [_source_name(item['id'], 'approved factorial batch') for item in objective_two_sources],
+            {'batches': objective_two_sources or None},
+            complete=objective_two_complete,
+        ),
+        make_objective_card(
+            3,
+            objective_three_sources,
+            {'comparisons': comparison_sources or None},
+            complete=comparison_complete,
+        ),
+        make_objective_card(
+            4,
+            objective_four_sources,
+            {'scenarios': scenario_sources or None},
+            complete=scenario_complete,
+        ),
+    ]
+    return jsonify({
+        'success': True,
+        'data': {
+            'objectives': objectives,
+            'has_evidence': any(
+                objective['status'] != 'No valid approved data'
+                for objective in objectives
+            ),
+            'research_note': RESEARCH_NOTE,
+            'warnings': (
+                [live_evidence['warning']]
+                if live_evidence['warning']
+                else []
+            ),
+        },
+    })
+
+
 @app.route('/api/experiments/<experiment_id>', methods=['GET'])
 def get_experiment(experiment_id):
     """Return one persisted experiment and its results."""
     experiment = experiment_runner.experiments.get(experiment_id)
     if not experiment:
         return jsonify({'success': False, 'error': 'Experiment not found'}), 404
-    return jsonify({'success': True, 'data': experiment})
+    return jsonify({
+        'success': True,
+        'data': experiment,
+        'research_status': experiment_runner.get_experiment_validity(experiment_id),
+    })
 
-@app.route('/api/statistics', methods=['GET'])
-def get_statistics():
-    """Return proposal-focused statistics for persisted results."""
-    results = experiment_runner.get_results()
+
+@app.route('/api/experiments/<experiment_id>/review', methods=['POST'])
+def review_experiment(experiment_id):
+    """Record an explicit, auditable research review for one experiment."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+    if 'valid_for_analysis' in data:
+        return jsonify({
+            'success': False,
+            'error': 'Use an explicit review decision; valid_for_analysis is not accepted.',
+        }), 400
+    decision = data.get('decision')
+    reviewer = data.get('reviewer')
+    reason = data.get('reason')
+    if not all(isinstance(value, str) and value.strip() for value in (decision, reviewer, reason)):
+        return jsonify({
+            'success': False,
+            'error': 'decision, reviewer, and reason are required.',
+        }), 400
+
+    try:
+        validity = experiment_runner.review_experiment(
+            experiment_id,
+            decision,
+            reviewer,
+            reason,
+        )
+    except KeyError as error:
+        return jsonify({'success': False, 'error': str(error)}), 404
+    except ValueError as error:
+        return jsonify({'success': False, 'error': str(error)}), 409
+
+    return jsonify({
+        'success': True,
+        'data': {
+            'experiment_id': experiment_id,
+            **validity,
+        },
+    })
+
+
+def _validated_experiment_results(experiment_id):
+    if not experiment_id:
+        return None, ({
+            'success': False,
+            'error': 'Select an experiment.',
+            'data': {'experiment_id': None, 'valid_for_analysis': False},
+        }, 400)
+
+    valid = experiment_runner.get_valid_results(experiment_id)
+    if not valid['valid']:
+        return None, ({
+            'success': False,
+            'error': valid['reason'],
+            'data': {
+                'experiment_id': experiment_id,
+                'valid_for_analysis': False,
+                'review_status': valid.get('review_status'),
+                'integrity': valid.get('integrity'),
+            },
+        }, 409)
+
+    return valid['results'], None
+
+
+def _validated_analysis_request():
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return None, None, ({
+            'success': False,
+            'error': 'A JSON object with experiment_id is required.',
+        }, 400)
+    if 'results' in data:
+        return None, None, ({
+            'success': False,
+            'error': 'Submit an experiment_id; result arrays are loaded and validated by the server.',
+        }, 400)
+
+    experiment_id = data.get('experiment_id')
+    results, error = _validated_experiment_results(experiment_id)
+    return experiment_id, results, error
+
+
+def _statistics_payload(experiment_id):
+    results, error = _validated_experiment_results(experiment_id)
+    if error:
+        return None, error
+    outcome_metrics = statistical_analyzer.calculate_attack_rates(results)
+    policy_rates = statistical_analyzer.calculate_policy_rates(results)
+    physiological_comparison = statistical_analyzer.compare_physiological_metrics(results)
     if not results:
-        return jsonify({'success': True, 'data': {
+        return {
+            'experiment_id': experiment_id,
+            'valid_for_analysis': True,
             'sample_size': 0,
             'outcome_summary': statistical_analyzer.outcome_summary([]),
-            'message': 'Run an experiment to calculate statistics.'
-        }})
-    return jsonify({'success': True, 'data': {
+            'attack_metrics': outcome_metrics,
+            'policy_rates': policy_rates,
+            'physiological_comparison': physiological_comparison,
+            'research_note': RESEARCH_NOTE,
+            'message': 'No results recorded for this experiment.',
+        }, None
+
+    return {
+        'experiment_id': experiment_id,
+        'valid_for_analysis': True,
         'sample_size': len(results),
         'outcome_summary': statistical_analyzer.outcome_summary(results),
         'accuracy': statistical_analyzer.calculate_accuracy(results),
         'far': statistical_analyzer.calculate_far(results),
         'frr': statistical_analyzer.calculate_frr(results),
         'confusion_matrix': statistical_analyzer.confusion_matrix(results),
+        'attack_metrics': outcome_metrics,
+        'policy_rates': policy_rates,
+        'physiological_comparison': physiological_comparison,
+        'research_note': RESEARCH_NOTE,
         'device_anova': statistical_analyzer.perform_anova(results, 'device'),
         'lighting_anova': statistical_analyzer.perform_anova(results, 'lighting'),
-    }})
+    }, None
+
+
+@app.route('/api/statistics', methods=['GET'])
+def get_statistics():
+    """Return statistics for one explicitly selected valid experiment."""
+    experiment_id = request.args.get('experiment_id')
+    payload, error = _statistics_payload(experiment_id)
+    if error:
+        body, status = error
+        return jsonify(body), status
+    return jsonify({'success': True, 'data': payload})
 
 @app.route('/api/security', methods=['GET'])
 def get_security_framework():
@@ -756,7 +1428,7 @@ def get_security_framework():
 
 @app.route('/api/methodology', methods=['GET'])
 def get_methodology():
-    return jsonify({'success': True, 'data': {'design': 'Quantitative controlled experiment', 'population': 'FaceForensics++ open-source REAL and FAKE facial-video dataset', 'factors': ['device resource tier', 'lighting condition'], 'metrics': ['accuracy', 'FAR', 'FRR', 'ANOVA', 'Tukey HSD', 'confidence intervals'], 'ethics': ['POPIA-aware data handling', 'anonymised expert feedback', 'no real banking customers']}})
+    return jsonify({'success': True, 'data': {'design': 'Quantitative controlled experiment', 'population': 'FaceForensics++ open-source REAL and FAKE facial-video dataset', 'factors': ['device resource tier', 'lighting condition'], 'metrics': ['fail-closed and fail-open FAR/FRR with 95% Wilson intervals', 'bypass and inconclusive rates', 'INCONCLUSIVE/ERROR confusion matrix', 'Mann-Whitney U with rank-biserial effect size', 'ANOVA', 'Tukey HSD'], 'ethics': ['POPIA-aware data handling', 'anonymised expert feedback', 'no real banking customers']}})
 
 @app.route('/api/architecture', methods=['GET'])
 def get_architecture():
@@ -775,7 +1447,12 @@ def get_expert_feedback():
 
 @app.route('/api/dashboard', methods=['GET'])
 def get_dashboard():
-    results = experiment_runner.get_results()
+    experiment_id = request.args.get('experiment_id')
+    results, error = _validated_experiment_results(experiment_id)
+    if error:
+        body, status = error
+        return jsonify(body), status
+
     dataset_info = dataset_manager.get_dataset_info()
     counts = dataset_info['video_counts']
     dataset_status = {
@@ -790,27 +1467,46 @@ def get_dashboard():
     far_metrics = statistical_analyzer.calculate_far(results)
     frr_metrics = statistical_analyzer.calculate_frr(results)
     outcome_summary = statistical_analyzer.outcome_summary(results)
+    attack_metrics = statistical_analyzer.calculate_attack_rates(results)
+    policy_rates = statistical_analyzer.calculate_policy_rates(results)
 
     return jsonify({'success': True, 'data': {
+        'experiment_id': experiment_id,
+        'valid_for_analysis': True,
         'dataset': dataset_status,
         'experiments': {
-            'total': experiment_runner.get_experiment_count(),
-            'completed': experiment_runner.get_completed_count()
+            'total': 1,
+            'completed': 1 if experiment_runner.experiments[experiment_id]['status'] == 'completed' else 0,
         },
         'results': {
             'total': len(results),
             'accuracy': accuracy_metrics.get('accuracy') if results else None,
             'far': far_metrics.get('far'),
             'frr': frr_metrics.get('frr'),
+            'error_count': outcome_summary['error_count'],
             'outcome_summary': outcome_summary,
+            'attack_metrics': attack_metrics,
+            'policy_rates': policy_rates,
+            'research_note': RESEARCH_NOTE,
             'live_count': outcome_summary['live_count'],
-            'fake_count': outcome_summary['fake_count'],
             'inconclusive_count': outcome_summary['inconclusive_count'],
+            'unsupported_outcome_count': outcome_summary['unsupported_outcome_count'],
         }
     }})
 @app.route('/api/report', methods=['GET'])
 def get_report():
-    return jsonify({'success': True, 'data': {'title': 'Passive Liveness Detection Against AI-Generated Injection Attacks', 'proposal_context': 'South African low-resource mobile banking', 'statistics': get_statistics().json.get('data'), 'security': get_security_framework().json.get('data')}})
+    experiment_id = request.args.get('experiment_id')
+    statistics, error = _statistics_payload(experiment_id)
+    if error:
+        body, status = error
+        return jsonify(body), status
+    return jsonify({'success': True, 'data': {
+        'title': 'Passive Liveness Detection Research Prototype',
+        'proposal_context': 'South African low-resource mobile banking',
+        'experiment_id': experiment_id,
+        'statistics': statistics,
+        'security': get_security_framework().json.get('data'),
+    }})
 
 # ============================================
 # ATTACK INJECTION & GENERATION
@@ -818,17 +1514,22 @@ def get_report():
 
 @app.route('/api/attack/inject', methods=['POST'])
 def trigger_obs_injection():
-    """Inject a video stream into an OBS virtual camera."""
+    """Report that automated OBS source switching is not implemented."""
     try:
-        data = request.json or {}
+        data = request.get_json(silent=True) or {}
         video_path = data.get('video_path')
         if not video_path:
             return jsonify({'success': False, 'error': 'video_path required'}), 400
         result = obs_injector.inject_video(video_path)
+        if result.get('status') != 'injected':
+            return jsonify({'success': False, 'data': result}), 409
         return jsonify({'success': True, 'data': result})
     except Exception as e:
-        logger.warning(f"OBS injection fallback activated: {str(e)}")
-        return jsonify({'success': True, 'data': {'status': 'fallback', 'message': str(e), 'used_direct_file_input': True}})
+        logger.exception('OBS source switching was not performed: %s', e)
+        return jsonify({
+            'success': False,
+            'error': f'OBS source switching was not performed: {e}',
+        }), 500
 
 
 @app.route('/api/generate/deepfacelab', methods=['POST'])
@@ -868,8 +1569,10 @@ def generate_faceswap_video():
 def calculate_accuracy():
     """Calculate accuracy metrics"""
     try:
-        data = request.json
-        results = data.get('results', [])
+        experiment_id, results, error = _validated_analysis_request()
+        if error:
+            body, status = error
+            return jsonify(body), status
         
         if not results:
             return jsonify({
@@ -880,7 +1583,7 @@ def calculate_accuracy():
         metrics = statistical_analyzer.calculate_accuracy(results)
         return jsonify({
             'success': True,
-            'data': metrics
+            'data': {'experiment_id': experiment_id, **metrics}
         })
     except Exception as e:
         return jsonify({
@@ -892,8 +1595,10 @@ def calculate_accuracy():
 def calculate_far():
     """Calculate False Acceptance Rate"""
     try:
-        data = request.json
-        results = data.get('results', [])
+        experiment_id, results, error = _validated_analysis_request()
+        if error:
+            body, status = error
+            return jsonify(body), status
         
         if not results:
             return jsonify({
@@ -902,9 +1607,14 @@ def calculate_far():
             }), 400
             
         far_metrics = statistical_analyzer.calculate_far(results)
+        policy_rates = statistical_analyzer.calculate_policy_rates(results)
         return jsonify({
             'success': True,
-            'data': far_metrics
+            'data': {
+                'experiment_id': experiment_id,
+                **far_metrics,
+                'policy_rates': policy_rates,
+            }
         })
     except Exception as e:
         return jsonify({
@@ -916,8 +1626,10 @@ def calculate_far():
 def calculate_frr():
     """Calculate False Rejection Rate"""
     try:
-        data = request.json
-        results = data.get('results', [])
+        experiment_id, results, error = _validated_analysis_request()
+        if error:
+            body, status = error
+            return jsonify(body), status
         
         if not results:
             return jsonify({
@@ -926,9 +1638,14 @@ def calculate_frr():
             }), 400
             
         frr_metrics = statistical_analyzer.calculate_frr(results)
+        policy_rates = statistical_analyzer.calculate_policy_rates(results)
         return jsonify({
             'success': True,
-            'data': frr_metrics
+            'data': {
+                'experiment_id': experiment_id,
+                **frr_metrics,
+                'policy_rates': policy_rates,
+            }
         })
     except Exception as e:
         return jsonify({
@@ -940,9 +1657,14 @@ def calculate_frr():
 def perform_anova():
     """Perform ANOVA analysis"""
     try:
-        data = request.json
-        results = data.get('results', [])
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            data = {}
         variable = data.get('variable', 'device')  # device, lighting, or class
+        experiment_id, results, error = _validated_analysis_request()
+        if error:
+            body, status = error
+            return jsonify(body), status
         
         if not results:
             return jsonify({
@@ -952,6 +1674,7 @@ def perform_anova():
             
         anova_results = statistical_analyzer.perform_anova(results, variable)
         anova_results['tukey_hsd'] = statistical_analyzer.perform_tukey_hsd(results, variable)
+        anova_results['experiment_id'] = experiment_id
         return jsonify({
             'success': True,
             'data': anova_results
@@ -966,12 +1689,21 @@ def perform_anova():
 def get_tukey_hsd():
     """Perform Tukey HSD on a chosen grouping variable."""
     try:
-        data = request.json or {}
-        results = data.get('results', [])
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            data = {}
         variable = data.get('variable', 'device')
+        experiment_id, results, error = _validated_analysis_request()
+        if error:
+            body, status = error
+            return jsonify(body), status
         if not results:
             return jsonify({'success': False, 'error': 'No results provided'}), 400
-        return jsonify({'success': True, 'data': statistical_analyzer.perform_tukey_hsd(results, variable)})
+        outcome = statistical_analyzer.perform_tukey_hsd(results, variable)
+        return jsonify({
+            'success': True,
+            'data': {'experiment_id': experiment_id, **outcome},
+        })
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
 
@@ -980,8 +1712,10 @@ def get_tukey_hsd():
 def get_confusion_matrix():
     """Generate confusion matrix"""
     try:
-        data = request.json
-        results = data.get('results', [])
+        experiment_id, results, error = _validated_analysis_request()
+        if error:
+            body, status = error
+            return jsonify(body), status
         
         if not results:
             return jsonify({
@@ -992,7 +1726,7 @@ def get_confusion_matrix():
         matrix = statistical_analyzer.confusion_matrix(results)
         return jsonify({
             'success': True,
-            'data': matrix
+            'data': {'experiment_id': experiment_id, **matrix}
         })
     except Exception as e:
         return jsonify({
@@ -1020,6 +1754,7 @@ def get_logs():
             'error': str(e)
         }), 500
 
+
 @app.route('/api/logs', methods=['POST'])
 def add_log():
     """Add a research log entry"""
@@ -1030,11 +1765,371 @@ def add_log():
             'success': True,
             'data': log_entry
         })
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     except Exception as e:
         return jsonify({
             'success': False,
             'error': str(e)
         }), 500
+
+
+def _export_result_row(result, condition_id=None, experiment_id=None, config=None):
+    config = config or {}
+    device_result = result.get('device_result') or {}
+    lighting_result = result.get('lighting_result') or {}
+    return {
+        'condition_id': condition_id,
+        'experiment_id': experiment_id or result.get('experiment_id'),
+        'video_id': result.get('video_id'),
+        'class': result.get('true_class'),
+        'manipulation_type': result.get('manipulation_type'),
+        'detector_outcome': result.get('detector_outcome'),
+        'policy_decision': result.get('policy_decision'),
+        'attack_outcome': result.get('attack_outcome'),
+        'heart_rate_bpm': result.get('heart_rate_bpm'),
+        'snr': result.get('snr'),
+        'quality': result.get('signal_quality'),
+        'consistency': result.get('physiological_consistency'),
+        'signal_length': result.get('signal_length'),
+        'face_detection_rate': result.get('face_detection_rate'),
+        'bvp_present': result.get('bvp_present'),
+        'device_profile': config.get('device') or result.get('device_condition'),
+        'lighting_profile': config.get('lighting') or result.get('lighting_condition'),
+        'effective_device_parameters': device_result.get('parameters'),
+        'effective_lighting_parameters': lighting_result.get('parameters'),
+    }
+
+
+_EXPORT_VIDEO_FIELDS = (
+    'condition_id',
+    'experiment_id',
+    'video_id',
+    'class',
+    'manipulation_type',
+    'detector_outcome',
+    'policy_decision',
+    'attack_outcome',
+    'heart_rate_bpm',
+    'snr',
+    'quality',
+    'consistency',
+    'signal_length',
+    'face_detection_rate',
+    'bvp_present',
+    'device_profile',
+    'lighting_profile',
+    'effective_device_parameters',
+    'effective_lighting_parameters',
+)
+
+
+def _experiment_export_config(experiment_id):
+    experiment = experiment_runner.experiments.get(experiment_id) or {}
+    status = experiment_runner.get_status(experiment_id) or {}
+    config = status.get('config') or experiment.get('config') or {}
+    return config if isinstance(config, dict) else {}
+
+
+def _selected_ids(config, results):
+    selection = config.get('selection')
+    if not isinstance(selection, dict):
+        selection = {}
+    selected = config.get('selected_video_ids') or selection.get('selected_video_ids')
+    return list(selected) if isinstance(selected, list) else [
+        result.get('video_id') for result in results
+    ]
+
+
+def _detector_configuration_metadata(config):
+    configuration = config.get('detector_configuration')
+    if isinstance(configuration, dict):
+        return configuration
+    return {
+        'name': config.get('detector_config_name'),
+        'parameters': config.get('detector_parameters'),
+        'hash': config.get('detector_configuration_hash'),
+    }
+
+
+def _statistics_for_export(results):
+    outcome_summary = statistical_analyzer.outcome_summary(results)
+    measurement_fields = (
+        'heart_rate_bpm',
+        'snr',
+        'signal_quality',
+        'physiological_consistency',
+        'signal_length',
+        'face_detection_rate',
+        'bvp_present',
+    )
+    return {
+        'outcome_summary': outcome_summary,
+        'attack_rates': statistical_analyzer.calculate_attack_rates(results),
+        'policy_rates': statistical_analyzer.calculate_policy_rates(results),
+        'physiological_comparison': statistical_analyzer.compare_physiological_metrics(
+            results
+        ),
+        'exclusion_counts': {
+            'error_outcomes': outcome_summary['error_count'],
+            'unsupported_outcomes': outcome_summary['unsupported_outcome_count'],
+            'null_measurements': {
+                field: sum(result.get(field) is None for result in results)
+                for field in measurement_fields
+            },
+        },
+    }
+
+
+def _export_library_versions():
+    return {
+        'Python': platform.python_version(),
+        'OpenCV': cv2.__version__,
+        'NumPy': importlib.metadata.version('numpy'),
+        'SciPy': importlib.metadata.version('scipy'),
+    }
+
+
+def _export_git_metadata():
+    commit = subprocess.run(
+        ['git', 'rev-parse', 'HEAD'],
+        cwd=str(PROJECT_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    status = subprocess.run(
+        ['git', 'status', '--porcelain', '--untracked-files=all'],
+        cwd=str(PROJECT_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return {'commit_hash': commit, 'worktree_dirty': bool(status.strip())}
+
+
+def _json_export_default(value):
+    if hasattr(value, 'item'):
+        return value.item()
+    if hasattr(value, 'tolist'):
+        return value.tolist()
+    raise TypeError(f'Value of type {type(value).__name__} is not JSON serializable')
+
+
+def _csv_value(value):
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, allow_nan=False, default=_json_export_default)
+    return value
+
+
+def _send_reproducible_export(format_name, metadata, rows, statistics, filename):
+    if format_name == 'json':
+        payload = {
+            'metadata': metadata,
+            'rows': rows,
+            'statistics': statistics,
+        }
+        content = json.dumps(
+            payload,
+            indent=2,
+            allow_nan=False,
+            default=_json_export_default,
+        ).encode('utf-8')
+        mimetype = 'application/json'
+    else:
+        stream = io.StringIO(newline='')
+        fieldnames = ['record_type', 'metadata_key', 'metadata_value']
+        fieldnames.extend(_EXPORT_VIDEO_FIELDS)
+        writer = csv.DictWriter(stream, fieldnames=fieldnames)
+        writer.writeheader()
+        for key, value in metadata.items():
+            writer.writerow({
+                'record_type': 'metadata',
+                'metadata_key': key,
+                'metadata_value': json.dumps(
+                    value,
+                    allow_nan=False,
+                    default=_json_export_default,
+                ),
+            })
+        for row in rows:
+            writer.writerow({
+                'record_type': 'video',
+                **{key: _csv_value(row.get(key)) for key in _EXPORT_VIDEO_FIELDS},
+            })
+        content = stream.getvalue().encode('utf-8')
+        mimetype = 'text/csv'
+    return send_file(
+        io.BytesIO(content),
+        mimetype=mimetype,
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
+def _single_experiment_export(experiment_id):
+    results, error = _validated_experiment_results(experiment_id)
+    if error:
+        return None, error
+
+    config = _experiment_export_config(experiment_id)
+    rows = [
+        _export_result_row(result, experiment_id=experiment_id, config=config)
+        for result in results
+    ]
+    metadata = {
+        'experiment_id': experiment_id,
+        'batch_id': config.get('batch_id'),
+        'random_seed': config.get('random_seed'),
+        'selected_video_ids': _selected_ids(config, results),
+        'detector_configuration': _detector_configuration_metadata(config),
+        'device_profile': config.get('device'),
+        'lighting_profile': config.get('lighting'),
+        'effective_simulator_parameters': [
+            {
+                'video_id': row['video_id'],
+                'device': row['effective_device_parameters'],
+                'lighting': row['effective_lighting_parameters'],
+            }
+            for row in rows
+        ],
+        'library_versions': _export_library_versions(),
+        'git': _export_git_metadata(),
+        'export_timestamp': datetime.now(timezone.utc).isoformat(),
+        'research_note': RESEARCH_NOTE,
+    }
+    return {
+        'metadata': metadata,
+        'rows': rows,
+        'statistics': {
+            'experiment': _statistics_for_export(results),
+        },
+    }, None
+
+
+def _batch_export(batch_id):
+    validated = experiment_runner.get_valid_experiment_batch(batch_id)
+    if not validated['valid']:
+        return None, ({
+            'success': False,
+            'error': validated['reason'],
+            'data': {
+                'batch_id': batch_id,
+                'missing_children': validated['missing_children'],
+                'unapproved_children': validated['unapproved_children'],
+                'invalid_children': validated['invalid_children'],
+            },
+        }, 409)
+
+    design = validated['design']
+    rows = []
+    condition_metadata = []
+    condition_statistics = []
+    for child in validated['children']:
+        experiment_id = child['experiment_id']
+        config = _experiment_export_config(experiment_id)
+        condition_id = (
+            f"{child['device_profile']}|{child['lighting_condition']}|"
+            f"{child['detector_configuration']}"
+        )
+        child_rows = [
+            _export_result_row(
+                result,
+                condition_id=condition_id,
+                experiment_id=experiment_id,
+                config=config,
+            )
+            for result in child['results']
+        ]
+        rows.extend(child_rows)
+        condition_metadata.append({
+            'experiment_id': experiment_id,
+            'condition_id': condition_id,
+            'device_profile': child['device_profile'],
+            'lighting_profile': child['lighting_condition'],
+            'detector_configuration': _detector_configuration_metadata(config),
+        })
+        condition_statistics.append({
+            'experiment_id': experiment_id,
+            'condition_id': condition_id,
+            **_statistics_for_export(child['results']),
+        })
+
+    metadata = {
+        'batch_id': batch_id,
+        'design': design,
+        'random_seed': design.get('random_seed'),
+        'selected_video_ids': design.get('selected_video_ids'),
+        'conditions': condition_metadata,
+        'effective_simulator_parameters': [
+            {
+                'experiment_id': row['experiment_id'],
+                'video_id': row['video_id'],
+                'device': row['effective_device_parameters'],
+                'lighting': row['effective_lighting_parameters'],
+            }
+            for row in rows
+        ],
+        'library_versions': _export_library_versions(),
+        'git': _export_git_metadata(),
+        'export_timestamp': datetime.now(timezone.utc).isoformat(),
+        'research_note': RESEARCH_NOTE,
+    }
+    return {
+        'metadata': metadata,
+        'rows': rows,
+        'statistics': {
+            'conditions': condition_statistics,
+            'pooled_batch_analysis': statistical_analyzer.analyze_factorial_batch(
+                batch_id,
+                validated['children'],
+                design,
+            ),
+        },
+    }, None
+
+
+@app.route('/api/export/experiments/<experiment_id>/<format_name>', methods=['GET'])
+def export_approved_experiment(experiment_id, format_name):
+    if format_name not in ('csv', 'json'):
+        return jsonify({'success': False, 'error': 'Format must be csv or json.'}), 400
+    try:
+        export_data, error = _single_experiment_export(experiment_id)
+        if error:
+            body, status = error
+            return jsonify(body), status
+        return _send_reproducible_export(
+            format_name,
+            export_data['metadata'],
+            export_data['rows'],
+            export_data['statistics'],
+            f'{experiment_id}.{format_name}',
+        )
+    except Exception as error:
+        logger.exception('Approved experiment export failed')
+        return jsonify({'success': False, 'error': str(error)}), 500
+
+
+@app.route('/api/export/batches/<batch_id>/<format_name>', methods=['GET'])
+def export_approved_batch(batch_id, format_name):
+    if format_name not in ('csv', 'json'):
+        return jsonify({'success': False, 'error': 'Format must be csv or json.'}), 400
+    try:
+        export_data, error = _batch_export(batch_id)
+        if error:
+            body, status = error
+            return jsonify(body), status
+        return _send_reproducible_export(
+            format_name,
+            export_data['metadata'],
+            export_data['rows'],
+            export_data['statistics'],
+            f'{batch_id}.{format_name}',
+        )
+    except Exception as error:
+        logger.exception('Approved batch export failed')
+        return jsonify({'success': False, 'error': str(error)}), 500
+
 
 # ============================================
 # EXPORT
@@ -1044,9 +2139,46 @@ def add_log():
 def export_csv():
     """Export data as CSV"""
     try:
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({
+                'success': False,
+                'error': 'A JSON object is required.',
+            }), 400
+
         export_type = data.get('type', 'results')
-        export_data = data.get('data', [])
+        is_result_export = (
+            isinstance(export_type, str)
+            and export_type.strip().lower() in ('results', 'experiment_results')
+        )
+        client_data = data.get('data', [])
+        contains_experiment_rows = (
+            isinstance(client_data, list)
+            and any(
+                isinstance(row, dict) and 'experiment_id' in row
+                for row in client_data
+            )
+        )
+        if contains_experiment_rows and not is_result_export:
+            return jsonify({
+                'success': False,
+                'error': 'Experiment result exports must be loaded and validated by the server.',
+            }), 400
+
+        if is_result_export:
+            if 'data' in data:
+                return jsonify({
+                    'success': False,
+                    'error': 'Experiment result exports must be loaded and validated by the server.',
+                }), 400
+            export_data, validation_error = _validated_experiment_results(
+                data.get('experiment_id')
+            )
+            if validation_error:
+                body, status = validation_error
+                return jsonify(body), status
+        else:
+            export_data = client_data
         
         if not export_data:
             return jsonify({

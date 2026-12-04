@@ -8,11 +8,12 @@ import {
   Chip,
   CircularProgress,
   Button,
+  Pagination,
   Stack,
   TextField,
   Typography,
 } from '@mui/material';
-import { api } from '../services/api';
+import { datasetAPI } from '../services/api';
 
 export interface SelectableVideo {
   video_id: string;
@@ -35,22 +36,48 @@ const VideoSelector: React.FC<VideoSelectorProps> = ({ value, onChange }) => {
   const [videos, setVideos] = useState<SelectableVideo[]>([]);
   const [videoClass, setVideoClass] = useState<'ALL' | 'REAL' | 'FAKE'>('ALL');
   const [search, setSearch] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(0);
+  const [totalVideos, setTotalVideos] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setLoading(true);
-    api.get('/dataset/videos', {
-      params: { page: 1, per_page: 50, class: videoClass === 'ALL' ? undefined : videoClass },
-    })
-      .then((response) => setVideos(response.data.data?.videos || []))
-      .catch(() => setError('Unable to load videos from the dataset.'))
-      .finally(() => setLoading(false));
-  }, [videoClass]);
+    const timer = window.setTimeout(() => {
+      setSearchQuery(search.trim());
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
-  const filteredVideos = videos.filter((video) =>
-    video.filename.toLowerCase().includes(search.toLowerCase())
-  );
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    datasetAPI.videos({
+      page,
+      per_page: 20,
+      class: videoClass === 'ALL' ? undefined : videoClass,
+      search: searchQuery || undefined,
+    })
+      .then((response) => {
+        if (!active) return;
+        const data = response.data.data || {};
+        setVideos(data.videos || []);
+        setTotalPages(data.total_pages || 0);
+        setTotalVideos(data.total || 0);
+      })
+      .catch(() => {
+        if (active) setError('Unable to load videos from the dataset.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [videoClass, page, searchQuery]);
 
   return (
     <Stack spacing={1.5}>
@@ -62,7 +89,10 @@ const VideoSelector: React.FC<VideoSelectorProps> = ({ value, onChange }) => {
             size="small"
             variant={videoClass === filter ? 'contained' : 'outlined'}
             color={filter === 'REAL' ? 'success' : filter === 'FAKE' ? 'error' : 'primary'}
-            onClick={() => setVideoClass(filter)}
+            onClick={() => {
+              setVideoClass(filter);
+              setPage(1);
+            }}
           >
             {filter === 'ALL' ? 'All videos' : filter}
           </Button>
@@ -77,12 +107,17 @@ const VideoSelector: React.FC<VideoSelectorProps> = ({ value, onChange }) => {
       />
       {loading && <Box display="flex" justifyContent="center" py={2}><CircularProgress size={24} /></Box>}
       {error && <Alert severity="error">{error}</Alert>}
-      {!loading && !error && filteredVideos.length === 0 && (
+      {!loading && !error && videos.length === 0 && (
         <Typography color="text.secondary">No matching videos found.</Typography>
+      )}
+      {!loading && !error && (
+        <Typography variant="caption" color="text.secondary">
+          {totalVideos.toLocaleString()} matching videos
+        </Typography>
       )}
       <Box sx={{ maxHeight: 320, overflowY: 'auto', pr: 0.5 }}>
         <Stack spacing={1}>
-          {filteredVideos.map((video) => {
+          {videos.map((video) => {
             const videoClass = video.class || video.label || 'UNKNOWN';
             const resolution = video.resolution || `${video.width || '?'}x${video.height || '?'}`;
             return (
@@ -107,6 +142,16 @@ const VideoSelector: React.FC<VideoSelectorProps> = ({ value, onChange }) => {
           })}
         </Stack>
       </Box>
+      {totalPages > 1 && (
+        <Pagination
+          count={totalPages}
+          page={page}
+          onChange={(_, selectedPage) => setPage(selectedPage)}
+          color="primary"
+          size="small"
+          aria-label="Video pages"
+        />
+      )}
       {value && <Typography variant="caption" color="primary">Selected: {value.filename}</Typography>}
     </Stack>
   );

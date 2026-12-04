@@ -11,6 +11,7 @@ import {
   Grid,
   IconButton,
   LinearProgress,
+  Pagination,
   Stack,
   Table,
   TableBody,
@@ -64,6 +65,8 @@ const DatasetLab: React.FC = () => {
   const [datasetInfo, setDatasetInfo] = useState<any>(null);
   const [classFilter, setClassFilter] = useState<ClassFilter>("ALL");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,11 +84,17 @@ const DatasetLab: React.FC = () => {
       const [infoRes, statusRes, videosRes] = await Promise.all([
         datasetAPI.info(),
         datasetAPI.status(),
-        datasetAPI.videos({ per_page: 500 }),
+        datasetAPI.videos({
+          page,
+          per_page: 100,
+          class: classFilter === "ALL" ? undefined : classFilter,
+          search: search.trim() || undefined,
+        }),
       ]);
       setDatasetInfo(infoRes.data.data);
       setStatus(statusRes.data.data);
       setVideos(videosRes.data.data?.videos || []);
+      setTotalPages(videosRes.data.data?.total_pages || 1);
     } catch (err: any) {
       setError(
         err.response?.data?.error ||
@@ -94,7 +103,7 @@ const DatasetLab: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [classFilter, page, search]);
 
   useEffect(() => {
     loadVideos();
@@ -133,12 +142,6 @@ const DatasetLab: React.FC = () => {
   };
 
   const getVideoClass = (video: VideoRecord) => video.class || video.label || "UNKNOWN";
-
-  const filtered = videos.filter((v) => {
-    const matchClass = classFilter === "ALL" || getVideoClass(v) === classFilter;
-    const matchSearch = v.filename.toLowerCase().includes(search.toLowerCase());
-    return matchClass && matchSearch;
-  });
 
   const totalCount = datasetInfo?.video_counts?.total ?? status?.total_videos ?? 0;
   const realCount = datasetInfo?.video_counts?.real ?? status?.original_count ?? 0;
@@ -212,7 +215,10 @@ const DatasetLab: React.FC = () => {
                   size="small"
                   variant={classFilter === f ? "contained" : "outlined"}
                   color={f === "REAL" ? "success" : f === "FAKE" ? "error" : "primary"}
-                  onClick={() => setClassFilter(f)}
+                  onClick={() => {
+                    setClassFilter(f);
+                    setPage(1);
+                  }}
                 >
                   {f === "ALL"
                     ? `All (${totalCount})`
@@ -226,7 +232,10 @@ const DatasetLab: React.FC = () => {
               size="small"
               label="Search by filename"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
               sx={{ minWidth: 240 }}
             />
             <IconButton onClick={loadVideos} disabled={loading} title="Reload">
@@ -236,13 +245,13 @@ const DatasetLab: React.FC = () => {
 
           {loading && <LinearProgress sx={{ mb: 2 }} />}
 
-          {!loading && filtered.length === 0 && (
+          {!loading && videos.length === 0 && (
             <Box sx={{ py: 3, textAlign: "center" }}>
               <Typography color="text.secondary">No videos matched the current filters.</Typography>
             </Box>
           )}
 
-          {!loading && filtered.length > 0 && (
+          {!loading && videos.length > 0 && (
             <TableContainer>
               <Table>
                 <TableHead>
@@ -256,7 +265,7 @@ const DatasetLab: React.FC = () => {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {filtered.map((video) => (
+                  {videos.map((video) => (
                     <TableRow key={video.video_id}>
                       <TableCell>{video.filename}</TableCell>
                       <TableCell>
@@ -284,6 +293,17 @@ const DatasetLab: React.FC = () => {
                 </TableBody>
               </Table>
             </TableContainer>
+          )}
+
+          {totalPages > 1 && (
+            <Box sx={{ mt: 2, display: "flex", justifyContent: "center" }}>
+              <Pagination
+                count={totalPages}
+                page={page}
+                onChange={(_, value) => setPage(value)}
+                color="primary"
+              />
+            </Box>
           )}
 
           {inspectResult && (

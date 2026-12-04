@@ -12,3 +12,4 @@ Pillow==10.1.0
 werkzeug==2.3.7
 python-dotenv==1.0.0
 obs-websocket-py==1.0.0
+cv2-enumerate-cameras==1.4.0

@@ -20,9 +20,7 @@ import BugReportIcon from '@mui/icons-material/BugReport';
 import AnalyticsIcon from '@mui/icons-material/Analytics';
 import AssessmentIcon from '@mui/icons-material/Assessment';
 import SecurityIcon from '@mui/icons-material/Security';
-import SearchIcon from '@mui/icons-material/Search';
-import NotificationsNoneIcon from '@mui/icons-material/NotificationsNone';
-import SettingsIcon from '@mui/icons-material/Settings';
+import TrackChangesIcon from '@mui/icons-material/TrackChanges';
 import ArrowForwardIosIcon from '@mui/icons-material/ArrowForwardIos';
 
 import DashboardPage from './pages/Dashboard';
@@ -34,6 +32,7 @@ import AttackSimulationPage from './pages/AttackSimulation';
 import LivenessDetectionPage from './pages/LivenessDetection';
 import ResultsPage from './pages/Results';
 import FrameworkPage from './pages/Framework';
+import ObjectivesPage from './pages/Objectives';
 import { ExperimentProvider, useExperiment } from './context/ExperimentContext';
 
 const theme = createTheme({
@@ -139,6 +138,7 @@ const menuItems = [
   { text: 'Attack Simulation', icon: <BugReportIcon />, path: '/attack-simulation' },
   { text: 'rPPG Analysis', icon: <AnalyticsIcon />, path: '/liveness' },
   { text: 'Results', icon: <AssessmentIcon />, path: '/results' },
+  { text: 'Objectives', icon: <TrackChangesIcon />, path: '/objectives' },
   { text: 'Framework', icon: <SecurityIcon />, path: '/framework' },
 ];
 
@@ -151,6 +151,7 @@ const routeLabels: Record<string, string> = {
   '/attack-simulation': 'Attack Simulation',
   '/liveness': 'Liveness Detection',
   '/results': 'Results',
+  '/objectives': 'Research Objectives',
   '/framework': 'Security Framework',
 };
 
@@ -228,17 +229,6 @@ function AppContent() {
           </div>
 
           <div className="topbar-right">
-            <div className="search-box" role="search">
-              <SearchIcon fontSize="small" />
-              <input aria-label="Search the application" placeholder="Search dashboard" />
-              <span className="kbd">⌘K</span>
-            </div>
-            <button className="icon-button" type="button" aria-label="Notifications">
-              <NotificationsNoneIcon fontSize="small" />
-            </button>
-            <button className="icon-button" type="button" aria-label="Settings">
-              <SettingsIcon fontSize="small" />
-            </button>
             <div className="status-pill">
               <span className="status-dot" />
               Local Sys
@@ -265,6 +255,7 @@ function AppContent() {
               <Route path="/attack-simulation" element={<AttackSimulationPage />} />
               <Route path="/liveness" element={<LivenessDetectionPage />} />
               <Route path="/results" element={<ResultsPage />} />
+              <Route path="/objectives" element={<ObjectivesPage />} />
               <Route path="/framework" element={<FrameworkPage />} />
             </Routes>
           </div>

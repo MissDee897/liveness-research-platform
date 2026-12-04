@@ -36,12 +36,14 @@ api.interceptors.response.use(
 
 // API endpoints
 export const datasetAPI = {
-  scan: (data: { original_path: string; manipulated_path: string }) =>
+  scan: (data: { original_path?: string; manipulated_path?: string; force?: boolean }) =>
     api.post('/dataset/scan', data),
-  rescan: () => api.post('/dataset/rescan', {}),
+  rescan: (options?: { dry_run?: boolean; force?: boolean }) =>
+    api.post('/dataset/rescan', options || {}),
   info: () => api.get('/dataset/info'),
   status: () => api.get('/dataset/status'),
-  videos: (params?: { class?: string; page?: number; per_page?: number }) =>
+  verifyFiles: () => api.get('/dataset/verify-files'),
+  videos: (params?: { class?: string; page?: number; per_page?: number; search?: string }) =>
     api.get('/dataset/videos', { params }),
   metadata: (videoId: string) => api.get(`/dataset/video/${videoId}/metadata`),
   inspect: (data: { video_id: string }) => api.post('/dataset/inspect', data),
@@ -66,10 +68,35 @@ export const livenessAPI = {
   status: () => api.get('/liveness/status'),
 };
 
+export const liveCameraAPI = {
+  devices: () => api.get('/live-camera-devices'),
+  start: (data: {
+    capture_mode: 'virtual_camera_injection';
+    device_name: string;
+    dataset_video_id: string;
+    attack_type: string;
+    detector_config_name: string;
+    duration_seconds: number;
+    max_frames: number;
+  }) => api.post('/live-camera-tests', data),
+  status: (testId: string) => api.get(`/live-camera-tests/${testId}`),
+};
+
 export const experimentsAPI = {
+  list: () => api.get('/experiments'),
   configurations: () => api.get('/experiments/configurations'),
+  previewSelection: (config: {
+    class: 'REAL' | 'FAKE' | 'BOTH';
+    dataset: 'research_dataset' | 'genuine_dataset' | 'ai_dataset';
+    max_videos: number;
+    random_seed: number;
+    balance_mode: 'balanced' | 'natural';
+    manipulation_types: string[];
+  }) => api.post('/experiments/preview-selection', { config }),
   run: (data: { config: any }) => api.post('/experiments/run', data),
   status: (experimentId: string) => api.get(`/experiments/${experimentId}/status`),
+  review: (experimentId: string, data: { decision: 'approved' | 'rejected'; reviewer: string; reason: string }) =>
+    api.post(`/experiments/${experimentId}/review`, data),
   pause: (experimentId: string) => api.post(`/experiments/${experimentId}/pause`),
   resume: (experimentId: string) => api.post(`/experiments/${experimentId}/resume`),
   cancel: (experimentId: string) => api.post(`/experiments/${experimentId}/cancel`),
@@ -78,12 +105,51 @@ export const experimentsAPI = {
     api.get('/experiments/results', { params }),
 };
 
+export interface ExperimentBatchDesign {
+  dataset: 'research_dataset' | 'genuine_dataset' | 'ai_dataset';
+  class: 'REAL' | 'FAKE' | 'BOTH';
+  max_videos: number;
+  random_seed: number;
+  balance_mode: 'balanced' | 'natural';
+  manipulation_types: string[];
+  device_profiles: string[];
+  lighting_conditions: string[];
+  detector_configurations: string[];
+}
+
+export const experimentBatchesAPI = {
+  preview: (design: ExperimentBatchDesign) =>
+    api.post('/experiment-batches/preview', { design }),
+  create: (design: ExperimentBatchDesign) =>
+    api.post('/experiment-batches', { design }),
+  list: () => api.get('/experiment-batches'),
+  status: (batchId: string) => api.get(`/experiment-batches/${batchId}`),
+  cancel: (batchId: string) => api.post(`/experiment-batches/${batchId}/cancel`),
+  analysis: (batchId: string) => api.get(`/experiment-batches/${batchId}/analysis`),
+};
+
+export interface FrameworkAssumptions {
+  virtual_camera_detection_rate: number;
+  virtual_camera_false_positive_rate: number;
+  step_up_attack_stop_rate: number;
+}
+
+export const frameworkAPI = {
+  evidence: () => api.get('/framework/evidence'),
+  whatIf: (data: {
+    experiment_id?: string;
+    batch_id?: string;
+    assumptions: FrameworkAssumptions;
+  }) => api.post('/framework/what-if', data),
+};
+
 export const analysisAPI = {
-  accuracy: (data: { results: any[] }) => api.post('/analysis/accuracy', data),
-  far: (data: { results: any[] }) => api.post('/analysis/far', data),
-  frr: (data: { results: any[] }) => api.post('/analysis/frr', data),
-  anova: (data: { results: any[]; variable: string }) => api.post('/analysis/anova', data),
-  confusionMatrix: (data: { results: any[] }) => api.post('/analysis/confusion-matrix', data),
+  accuracy: (data: { experiment_id: string }) => api.post('/analysis/accuracy', data),
+  far: (data: { experiment_id: string }) => api.post('/analysis/far', data),
+  frr: (data: { experiment_id: string }) => api.post('/analysis/frr', data),
+  anova: (data: { experiment_id: string; variable: string }) => api.post('/analysis/anova', data),
+  tukeyHsd: (data: { experiment_id: string; variable: string }) => api.post('/analysis/tukey-hsd', data),
+  confusionMatrix: (data: { experiment_id: string }) => api.post('/analysis/confusion-matrix', data),
 };
 
 export const logsAPI = {
@@ -95,13 +161,25 @@ export const exportAPI = {
   csv: (data: { type: string; data: any[] }) => api.post('/export/csv', data, {
     responseType: 'blob',
   }),
+  experiment: (experimentId: string, format: 'csv' | 'json') =>
+    api.get(`/export/experiments/${encodeURIComponent(experimentId)}/${format}`, {
+      responseType: 'blob',
+    }),
+  batch: (batchId: string, format: 'csv' | 'json') =>
+    api.get(`/export/batches/${encodeURIComponent(batchId)}/${format}`, {
+      responseType: 'blob',
+    }),
+};
+
+export const objectivesAPI = {
+  evidence: () => api.get('/objectives/evidence'),
 };
 
 export const systemAPI = {
   status: () => api.get('/system/status'),
   health: () => api.get('/health'),
   dashboard: () => api.get('/dashboard'),
-  statistics: () => api.get('/statistics'),
+  statistics: (experimentId: string) => api.get('/statistics', { params: { experiment_id: experimentId } }),
   security: () => api.get('/security'),
   methodology: () => api.get('/methodology'),
   architecture: () => api.get('/architecture'),

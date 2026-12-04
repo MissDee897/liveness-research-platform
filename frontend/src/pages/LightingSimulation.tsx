@@ -1,30 +1,87 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Box, Card, CardContent, Typography, Grid, RadioGroup, FormControlLabel, Radio, Slider,
-  Button, Divider, Stack, Chip, Alert, CircularProgress, LinearProgress
+  Button, Divider, Stack, Chip, Alert, CircularProgress, LinearProgress, Link
 } from '@mui/material';
 import { Save, Tune, PlayArrow } from '@mui/icons-material';
 import VideoSelector, { SelectableVideo } from '../components/VideoSelector';
 import { absoluteMediaUrl, lightingAPI, mediaUrl } from '../services/api';
 import { useExperiment } from '../context/ExperimentContext';
 
+const measuredOutputLine = (result: any): string => {
+  const duration = Number(result.duration);
+  const durationLabel = Number.isFinite(duration)
+    ? `${duration.toFixed(2)} seconds`
+    : 'N/A duration';
+  return `Measured output: ${result.resolution || 'N/A'}, ${result.fps ?? 'N/A'} FPS, ${result.frame_count ?? 'N/A'} frames, ${durationLabel} · ${result.codec || 'N/A'} · ${result.output_verified ? 'verified' : 'unverified'}`;
+};
+
+const downloadUrl = (url: string): string => {
+  const parsedUrl = new URL(url, window.location.origin);
+  parsedUrl.searchParams.set('download', '1');
+  return parsedUrl.toString();
+};
+
 const LightingSimulationPage: React.FC = () => {
   const { state, updateState } = useExperiment();
   const [condition, setCondition] = useState(state.lightingCondition);
   const [brightness, setBrightness] = useState<number>(state.brightness);
+  const [contrast, setContrast] = useState<number>(100);
   const [noise, setNoise] = useState<number>(state.environmentalNoise);
+  const [profileDefinitions, setProfileDefinitions] = useState<Record<string, any>>({});
+  const [profilesError, setProfilesError] = useState('');
   const [selectedVideo, setSelectedVideo] = useState<SelectableVideo | null>(state.selectedVideo);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
+
+  useEffect(() => {
+    lightingAPI.profiles()
+      .then((response) => {
+        const definitions = response.data.data || {};
+        setProfileDefinitions(definitions);
+        const selected = definitions[state.lightingCondition]
+          ? state.lightingCondition
+          : 'normal';
+        const params = definitions[selected]?.params;
+        if (params) {
+          setCondition(selected);
+          setBrightness(Math.round(params.brightness * 100));
+          setContrast(Math.round(params.contrast * 100));
+          setNoise(Math.round(params.noise_level * 500));
+          updateState({
+            lightingCondition: selected,
+            brightness: Math.round(params.brightness * 100),
+            environmentalNoise: Math.round(params.noise_level * 500),
+          });
+        }
+        setProfilesError('');
+      })
+      .catch((err: any) => {
+        setProfilesError(err.response?.data?.error || 'Could not load lighting profiles.');
+      });
+  }, []);
 
   const handleConditionChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     setCondition(val);
-    updateState({ lightingCondition: val });
-    if (val === 'optimal') { setBrightness(90); setNoise(5); }
-    else if (val === 'moderate') { setBrightness(50); setNoise(30); }
-    else if (val === 'poor') { setBrightness(25); setNoise(65); }
+    const params = profileDefinitions[val]?.params;
+    if (params) {
+      const nextBrightness = Math.round(params.brightness * 100);
+      const nextContrast = Math.round(params.contrast * 100);
+      const nextNoise = Math.round(params.noise_level * 500);
+      setBrightness(nextBrightness);
+      setContrast(nextContrast);
+      setNoise(nextNoise);
+      updateState({
+        lightingCondition: val,
+        brightness: nextBrightness,
+        environmentalNoise: nextNoise,
+      });
+    } else {
+      updateState({ lightingCondition: val });
+    }
   };
 
   const handleApplySimulation = async () => {
@@ -36,18 +93,9 @@ const LightingSimulationPage: React.FC = () => {
     setLoading(true);
     setError(null);
     setResult(null);
+    setPreviewError(false);
 
     try {
-      // ============================================
-      // DEBUG: Log what we have
-      // ============================================
-      console.log('=== DEBUG START ===');
-      console.log('Selected video object:', selectedVideo);
-      console.log('video_id field:', (selectedVideo as any).video_id);
-      console.log('id field:', (selectedVideo as any).id);
-      console.log('filename field:', (selectedVideo as any).filename);
-      
-      // Get video ID with fallbacks
       const videoId = 
         (selectedVideo as any).video_id || 
         (selectedVideo as any).id || 
@@ -56,63 +104,30 @@ const LightingSimulationPage: React.FC = () => {
       if (!videoId) {
         throw new Error('Video ID is missing. Cannot process video.');
       }
-      console.log('Resolved video ID:', videoId);
 
-      // Map condition
-      const conditionMap: Record<string, string> = {
-        optimal: 'bright',
-        moderate: 'normal',
-        poor: 'dim',
-      };
-      const lightingCondition = 
-        conditionMap[condition] || 
-        (brightness <= 33 ? 'dim' : brightness <= 70 ? 'normal' : 'bright');
-      
       const requestBody = {
         video_id: videoId,
-        lighting_condition: lightingCondition,
-        custom_params: {
-          brightness: brightness / 100,
-          contrast: 0.7 + brightness / 333,
-          noise_level: noise / 100,
-        },
+        lighting_condition: condition === 'custom' ? 'normal' : condition,
+        ...(condition === 'custom' ? {
+          custom_params: {
+            brightness: brightness / 100,
+            contrast: contrast / 100,
+            noise_level: noise / 500,
+          },
+        } : {}),
       };
-      
-      console.log('Request body:', requestBody);
-      console.log('Calling lightingAPI.process...');
-
-      // Call API
       const response = await lightingAPI.process(requestBody);
-
-      console.log('Response status:', response.status);
-      console.log('Response data:', response.data);
-      console.log('Response data.data:', response.data?.data);
-
-      // Handle different response shapes
       const resultData = response.data?.data || response.data;
-
       if (!resultData) {
         throw new Error('Backend returned empty response.');
       }
-
-      console.log('Final result data:', resultData);
-      console.log('processed_video_url:', resultData.processed_video_url);
-      console.log('processed_url:', resultData.processed_url);
-      console.log('=== DEBUG END ===');
-
       setResult(resultData);
     } catch (err: any) {
-      console.error('=== ERROR ===');
-      console.error('Full error:', err);
-      console.error('Error response:', err.response);
-      console.error('Error data:', err.response?.data);
-      console.error('Error message:', err.message);
-
       setError(
         err.response?.data?.error ||
         err.response?.data?.message ||
         err.message ||
-        'Lighting simulation failed. Check console for details.'
+        'Lighting simulation failed.'
       );
     } finally {
       setLoading(false);
@@ -158,6 +173,7 @@ const LightingSimulationPage: React.FC = () => {
 
   const processedUrl = getProcessedVideoUrl();
   const originalUrl = getOriginalVideoUrl();
+  const processedDownloadUrl = processedUrl ? downloadUrl(processedUrl) : null;
 
   return (
     <Box className="page-shell">
@@ -183,35 +199,31 @@ const LightingSimulationPage: React.FC = () => {
               </Typography>
 
               <RadioGroup value={condition} onChange={handleConditionChange} sx={{ mb: 4 }}>
-                <FormControlLabel
-                  value="optimal"
-                  control={<Radio color="success" />}
-                  label="Optimal lighting (Studio / Daylight)"
-                />
-                <FormControlLabel
-                  value="moderate"
-                  control={<Radio color="primary" />}
-                  label="Moderate lighting (Office / Indoor)"
-                />
-                <FormControlLabel
-                  value="poor"
-                  control={<Radio color="warning" />}
-                  label="Poor lighting (Dimly lit room)"
-                />
+                {Object.entries(profileDefinitions).map(([name, profile]: [string, any]) => (
+                  <FormControlLabel
+                    key={name}
+                    value={name}
+                    control={<Radio color="primary" />}
+                    label={`${profile.name} — ${profile.description}`}
+                  />
+                ))}
               </RadioGroup>
+              {profilesError && <Alert severity="error">{profilesError}</Alert>}
 
               <Divider sx={{ my: 4, borderColor: 'rgba(255,255,255,0.05)' }} />
 
               <Stack spacing={4}>
                 <Box>
                   <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <Typography gutterBottom>Brightness Level</Typography>
+                    <Typography gutterBottom>Brightness multiplier</Typography>
                     <Typography color="secondary" sx={{ fontFamily: 'monospace' }}>
-                      {brightness}%
+                      {(brightness / 100).toFixed(2)}x
                     </Typography>
                   </Box>
                   <Slider
                     value={brightness}
+                    min={30}
+                    max={150}
                     onChange={(_, v) => {
                       setBrightness(v as number);
                       setCondition('custom');
@@ -222,13 +234,34 @@ const LightingSimulationPage: React.FC = () => {
                 </Box>
                 <Box>
                   <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <Typography gutterBottom>Low-Light Sensor Noise</Typography>
+                    <Typography gutterBottom>Contrast multiplier</Typography>
                     <Typography color="secondary" sx={{ fontFamily: 'monospace' }}>
-                      {noise}%
+                      {(contrast / 100).toFixed(2)}x
+                    </Typography>
+                  </Box>
+                  <Slider
+                    value={contrast}
+                    min={30}
+                    max={150}
+                    onChange={(_, v) => {
+                      setContrast(v as number);
+                      setCondition('custom');
+                      updateState({ lightingCondition: 'custom' });
+                    }}
+                    color="secondary"
+                  />
+                </Box>
+                <Box>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <Typography gutterBottom>Sensor noise level</Typography>
+                    <Typography color="secondary" sx={{ fontFamily: 'monospace' }}>
+                      {(noise / 500).toFixed(3)}
                     </Typography>
                   </Box>
                   <Slider
                     value={noise}
+                    min={0}
+                    max={100}
                     onChange={(_, v) => {
                       setNoise(v as number);
                       setCondition('custom');
@@ -299,10 +332,18 @@ const LightingSimulationPage: React.FC = () => {
             {result && (
               <>
                 <Chip label="ACTUAL PROCESSED OUTPUT" color="success" />
-                <Typography>Condition: {condition}</Typography>
-                <Typography>
-                  Brightness: {brightness}% · Environmental noise: {noise}%
+                <Typography>Condition: {result.profile}</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Applied parameters: {JSON.stringify(result.parameters)}
                 </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {measuredOutputLine(result)}
+                </Typography>
+                {processedDownloadUrl && (
+                  <Link href={processedDownloadUrl} download>
+                    Download processed video
+                  </Link>
+                )}
 
                 <Grid container spacing={2}>
                   <Grid item xs={12} md={6}>
@@ -343,10 +384,12 @@ const LightingSimulationPage: React.FC = () => {
                         width="100%"
                         src={processedUrl}
                         onError={(e) => {
+                          setPreviewError(true);
                           console.error('Processed video error:', e);
                           console.error('Failed URL:', processedUrl);
                         }}
                         onLoadedData={() => {
+                          setPreviewError(false);
                           console.log('✅ Processed video loaded successfully!');
                         }}
                       />
@@ -371,38 +414,19 @@ const LightingSimulationPage: React.FC = () => {
                         </Typography>
                       </Box>
                     )}
+                    {previewError && (
+                      <Alert severity="warning" sx={{ mt: 1 }}>
+                        <Typography>
+                          {result.output_verified
+                            ? 'Preview not supported by this browser for this codec; file verified'
+                            : 'Preview could not be played; output has not been verified'}
+                        </Typography>
+                        <Typography variant="body2">{measuredOutputLine(result)}</Typography>
+                      </Alert>
+                    )}
                   </Grid>
                 </Grid>
 
-                {/* Debug info box — remove later */}
-                <Box
-                  sx={{
-                    mt: 2,
-                    p: 2,
-                    bgcolor: 'grey.900',
-                    borderRadius: 1,
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                  }}
-                >
-                  <Typography variant="caption" color="text.secondary">
-                    Debug info:
-                  </Typography>
-                  <pre style={{ margin: 0, color: '#8888aa' }}>
-                    {JSON.stringify(
-                      {
-                        processed_video_url: result.processed_video_url,
-                        processed_url: result.processed_url,
-                        original_video_url: result.original_video_url,
-                        original_path: result.original_path,
-                        resolved_original: originalUrl,
-                        resolved_processed: processedUrl,
-                      },
-                      null,
-                      2
-                    )}
-                  </pre>
-                </Box>
               </>
             )}
           </Stack>

@@ -1,0 +1,125 @@
+{
+  "device": {
+    "profiles": {
+      "high": {
+        "name": "High Resource",
+        "description": "High-end smartphone profile",
+        "params": {
+          "resolution_scale": 1.0,
+          "fps": 30,
+          "compression_quality": 95,
+          "noise_level": 0.01,
+          "brightness": 1.0,
+          "contrast": 1.0,
+          "saturation": 1.0
+        }
+      },
+      "mid": {
+        "name": "Mid Resource",
+        "description": "Mid-range smartphone profile",
+        "params": {
+          "resolution_scale": 0.7,
+          "fps": 24,
+          "compression_quality": 75,
+          "noise_level": 0.05,
+          "brightness": 0.95,
+          "contrast": 0.95,
+          "saturation": 0.95
+        }
+      },
+      "low": {
+        "name": "Low Resource",
+        "description": "Low-resource smartphone profile",
+        "params": {
+          "resolution_scale": 0.4,
+          "fps": 15,
+          "compression_quality": 50,
+          "noise_level": 0.1,
+          "brightness": 0.85,
+          "contrast": 0.85,
+          "saturation": 0.85
+        }
+      }
+    },
+    "parameter_bounds": {
+      "resolution_scale": [0.25, 1.0],
+      "fps": [5, 60],
+      "compression_quality": [10, 100],
+      "noise_level": [0.0, 0.2],
+      "brightness": [0.3, 1.5],
+      "contrast": [0.3, 1.5],
+      "saturation": [0.0, 2.0]
+    },
+    "custom_required": [
+      "resolution_scale",
+      "fps",
+      "compression_quality",
+      "noise_level"
+    ]
+  },
+  "lighting": {
+    "profiles": {
+      "normal": {
+        "name": "Normal",
+        "description": "Even, neutral illumination",
+        "params": {
+          "brightness": 1.0,
+          "contrast": 1.0,
+          "noise_level": 0.0,
+          "backlight_strength": 0.0
+        }
+      },
+      "dim": {
+        "name": "Dim",
+        "description": "Reduced illumination with moderate sensor noise",
+        "params": {
+          "brightness": 0.55,
+          "contrast": 0.85,
+          "noise_level": 0.06,
+          "backlight_strength": 0.0
+        }
+      },
+      "bright": {
+        "name": "Bright",
+        "description": "Increased illumination",
+        "params": {
+          "brightness": 1.2,
+          "contrast": 1.05,
+          "noise_level": 0.01,
+          "backlight_strength": 0.0
+        }
+      },
+      "backlit": {
+        "name": "Backlit",
+        "description": "Radial approximation of a bright background and darker centre",
+        "params": {
+          "brightness": 0.9,
+          "contrast": 0.9,
+          "noise_level": 0.03,
+          "backlight_strength": 0.35
+        }
+      },
+      "noisy": {
+        "name": "Noisy",
+        "description": "Neutral illumination with stronger sensor noise",
+        "params": {
+          "brightness": 0.95,
+          "contrast": 0.95,
+          "noise_level": 0.12,
+          "backlight_strength": 0.0
+        }
+      }
+    },
+    "aliases": {
+      "optimal": "bright",
+      "moderate": "normal",
+      "poor": "dim"
+    },
+    "parameter_bounds": {
+      "brightness": [0.3, 1.5],
+      "contrast": [0.3, 1.5],
+      "noise_level": [0.0, 0.2],
+      "backlight_strength": [0.0, 0.75]
+    }
+  }
+}

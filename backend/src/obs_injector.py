@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class OBSInjector:
-    """Utility for injecting a video into OBS virtual camera fallback flows."""
+    """Report injection as unavailable until a source switch is actually performed."""
 
     def __init__(self, config_path: Optional[str] = None):
         self.config_path = Path(config_path) if config_path else Path(__file__).resolve().parent.parent / 'obs_config.json'
@@ -124,46 +124,23 @@ class OBSInjector:
             return None
 
     def inject_video(self, video_path: str) -> Dict[str, Any]:
-        """Attempt to inject a video into OBS virtual camera, with graceful fallback."""
+        """Never claim success when OBS source switching has not been performed."""
         source = Path(video_path)
         if not source.exists():
             raise FileNotFoundError(f'Video not found: {video_path}')
 
-        detection = self.detect_obs()
-        if not detection['installed']:
-            message = 'OBS is not installed; falling back to direct-file injection for the experiment.'
-            logger.warning(message)
-            return {'status': 'fallback', 'used_direct_file_input': True, 'message': message}
-
-        launch = self.launch_obs()
-        if launch.get('status') == 'failed':
-            message = f'OBS launch failed: {launch.get("message")}; falling back to direct-file injection.'
-            logger.warning(message)
-            return {'status': 'fallback', 'used_direct_file_input': True, 'message': message}
-
-        ws = self._connect_websocket()
-        if ws is None:
-            message = 'OBS WebSocket connection failed; falling back to direct-file injection.'
-            logger.warning(message)
-            return {'status': 'fallback', 'used_direct_file_input': True, 'message': message}
-
-        try:
-            # obs-websocket does not provide a reliable generic source-switch for all setups,
-            # so this path is best-effort. The experiment should continue if this fails.
-            logger.info('OBS WebSocket connected; source injection requested for %s', source)
-            return {
-                'status': 'injected',
-                'used_direct_file_input': False,
-                'video_path': str(source),
-                'obs_executable': detection.get('executable'),
-                'websocket_host': self.config.get('websocket_host', '127.0.0.1'),
-                'websocket_port': self.config.get('websocket_port', 4455),
-            }
-        finally:
-            try:
-                ws.disconnect()
-            except Exception:
-                pass
+        message = (
+            'Video was not injected: automated OBS source switching is not implemented. '
+            'Load and loop the selected file in OBS manually, then capture its virtual camera.'
+        )
+        logger.info('%s Source: %s', message, source)
+        return {
+            'status': 'not_injected',
+            'success': False,
+            'used_direct_file_input': False,
+            'video_path': str(source),
+            'message': message,
+        }
 
     def capture_virtual_camera(self):
         """Return a cv2.VideoCapture reading from the OBS virtual camera device."""

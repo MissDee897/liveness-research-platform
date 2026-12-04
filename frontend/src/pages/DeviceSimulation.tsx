@@ -1,9 +1,23 @@
 import React from 'react';
-import { Box, Card, CardContent, Typography, Grid, Button, Stack, Chip, Alert, CircularProgress, LinearProgress } from '@mui/material';
+import { Box, Card, CardContent, Typography, Grid, Button, Stack, Chip, Alert, CircularProgress, LinearProgress, Link } from '@mui/material';
 import { Smartphone, CheckCircleOutline, PlayArrow } from '@mui/icons-material';
 import VideoSelector, { SelectableVideo } from '../components/VideoSelector';
 import { deviceAPI, mediaUrl } from '../services/api';
 import { useExperiment } from '../context/ExperimentContext';
+
+const measuredOutputLine = (result: any): string => {
+  const duration = Number(result.duration);
+  const durationLabel = Number.isFinite(duration)
+    ? `${duration.toFixed(2)} seconds`
+    : 'N/A duration';
+  return `Measured output: ${result.resolution || 'N/A'}, ${result.fps ?? 'N/A'} FPS, ${result.frame_count ?? 'N/A'} frames, ${durationLabel} · ${result.codec || 'N/A'} · ${result.output_verified ? 'verified' : 'unverified'}`;
+};
+
+const downloadUrl = (url: string): string => {
+  const parsedUrl = new URL(url, window.location.origin);
+  parsedUrl.searchParams.set('download', '1');
+  return parsedUrl.toString();
+};
 
 const DeviceSimulationPage: React.FC = () => {
   const { state, updateState } = useExperiment();
@@ -12,6 +26,7 @@ const DeviceSimulationPage: React.FC = () => {
   const [result, setResult] = React.useState<any>(state.result);
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [previewError, setPreviewError] = React.useState(false);
 
   const profiles = [
     {
@@ -87,6 +102,7 @@ const DeviceSimulationPage: React.FC = () => {
                 setLoading(true);
                 setError(null);
                 setResult(null);
+                setPreviewError(false);
                 try {
                   const response = await deviceAPI.process({ video_path: selectedVideo.path, profile: selectedProfile });
                   setResult(response.data.data);
@@ -106,6 +122,17 @@ const DeviceSimulationPage: React.FC = () => {
               <Chip label="ACTUAL PROCESSED OUTPUT" color="success" sx={{ mb: 1 }} />
               <Typography>Profile: {selectedProfile.toUpperCase()}</Typography>
               <Typography>Frames processed: {result.summary?.frames_processed ?? 'N/A'}</Typography>
+              <Typography variant="body2" color="text.secondary">
+                Applied parameters: {JSON.stringify(result.parameters || {})}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {measuredOutputLine(result)}
+              </Typography>
+              {result.processed_url && (
+                <Link href={downloadUrl(result.processed_url)} download>
+                  Download processed video
+                </Link>
+              )}
               <Grid container spacing={2} sx={{ mt: 1 }}>
                 <Grid item xs={12} md={6}>
                   <Typography variant="subtitle2">ORIGINAL VIDEO</Typography>
@@ -113,7 +140,22 @@ const DeviceSimulationPage: React.FC = () => {
                 </Grid>
                 <Grid item xs={12} md={6}>
                   <Typography variant="subtitle2">PROCESSED VIDEO</Typography>
-                  <video controls width="100%" src={result.processed_url} />
+                  <video
+                    controls
+                    width="100%"
+                    src={result.processed_url}
+                    onError={() => setPreviewError(true)}
+                  />
+                  {previewError && (
+                    <Alert severity="warning" sx={{ mt: 1 }}>
+                      <Typography>
+                        {result.output_verified
+                          ? 'Preview not supported by this browser for this codec; file verified'
+                          : 'Preview could not be played; output has not been verified'}
+                      </Typography>
+                      <Typography variant="body2">{measuredOutputLine(result)}</Typography>
+                    </Alert>
+                  )}
                 </Grid>
               </Grid>
             </Box>}

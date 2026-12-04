@@ -42,9 +42,9 @@ const defaultState: ExperimentState = {
   frameRate: 30,
   compression: 80,
   sensorNoise: 60,
-  lightingCondition: 'moderate',
-  brightness: 50,
-  environmentalNoise: 30,
+  lightingCondition: 'normal',
+  brightness: 100,
+  environmentalNoise: 0,
   attackType: 'video_injection',
   injectionSource: 'obs',
   status: 'IDLE'
